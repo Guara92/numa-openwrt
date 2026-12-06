@@ -115,7 +115,9 @@ jobs:
           VARIANT: ${{ matrix.cpu }}
         run: sh scripts/check-config.sh "dist/numa-$VARIANT"
       - name: Deps (apk packaging check)
-        run: sudo apt-get install -y busybox-static
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static meson ninja-build pkg-config libssl-dev zlib1g-dev
       # The host apk is built from the same commit as the router's apk-mbedtls,
       # with the openssl backend that OpenWrt uses for its own host apk. The
       # GitHub mirror is used because gitlab.com answers runner clones with 418.
