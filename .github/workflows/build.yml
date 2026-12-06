@@ -135,6 +135,9 @@ jobs:
       # Signs with a throwaway key: this proves the recipe on this runner, not
       # trust. The release job signs with APK_SIGNING_KEY.
       #
+      # Runs as root: this runner image blocks unprivileged user namespaces, so
+      # `unshare -r` cannot map the user to root outside sudo.
+      #
       # One FAIL is tolerated until pkg/root/etc/numa/keys/numa-openwrt.pub is
       # removed in the move to apk: numa-ctl and bootstrap.sh still read it.
       # Any other failure fails the job, so the tolerated one cannot hide
@@ -144,15 +147,23 @@ jobs:
           VARIANT: ${{ matrix.cpu }}
           APK: /tmp/apk-tools/build/src/apk
           BUSYBOX: /usr/bin/busybox
+          VER: ${{ needs.config.outputs.ipk_version }}
         run: |
           set -eu
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/apk-key.pem"
           openssl pkey -in "$RUNNER_TEMP/apk-key.pem" -pubout -out "$RUNNER_TEMP/apk-key.pub.pem"
           mkdir -p "$RUNNER_TEMP/keys" && mv "$RUNNER_TEMP/apk-key.pub.pem" "$RUNNER_TEMP/keys/"
-          PUBLISH_VARIANT="$VARIANT" KEY="$RUNNER_TEMP/apk-key.pem" sh scripts/mkapk.sh
-          KEY="$RUNNER_TEMP/apk-key.pem" VERIFY_KEYS_DIR="$RUNNER_TEMP/keys" \
-            sh scripts/check-apk.sh "dist/numa-${{ needs.config.outputs.ipk_version }}.apk" \
-            > "$RUNNER_TEMP/check-apk.log" 2>&1 || true
+          owner=$(stat -c %u:%g dist)
+          # Variables are set before sudo: sudo on 26.04 does not preserve -E.
+          APK="$APK" BUSYBOX="$BUSYBOX" \
+          sudo -u root sh -c '
+            set -eu
+            PUBLISH_VARIANT="$1" KEY="$2" sh scripts/mkapk.sh
+            chown "$5" "dist/numa-$3.apk" "dist/numa-$3.apk.sha256"
+            KEY="$2" VERIFY_KEYS_DIR="$4" sh scripts/check-apk.sh "dist/numa-$3.apk" \
+              > "$4/../check-apk.log" 2>&1 || true
+            chown "$5" "$4/../check-apk.log"
+          ' _ "$VARIANT" "$RUNNER_TEMP/apk-key.pem" "$VER" "$RUNNER_TEMP/keys" "$owner"
           grep -E '^(PASS|FAIL|check-apk:)' "$RUNNER_TEMP/check-apk.log"
           # Fail unless every FAIL line is the one tolerated above. A crash or
           # a setup error prints no PASS lines, and fails here too.
