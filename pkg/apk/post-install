@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fresh install only: apk runs post-upgrade instead when a version is installed.
+# Starts nothing: cutover is a manual `numa-ctl` step.
+[ "$APK_SCRIPT" = post-install ] || exit 0
+
+mkdir -p /etc/numa/state
+chmod 700 /etc/numa/state
+
+exit 0

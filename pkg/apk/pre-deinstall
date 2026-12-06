@@ -1,0 +1,10 @@
+#!/bin/sh
+# Real removal only: apk does not run pre-deinstall on an upgrade.
+# Restore dnsmasq to :53 before the binary disappears. apk removes the package
+# even if this script fails, so this is a best-effort safety net.
+if [ -x /usr/sbin/numa-ctl ]; then
+    /usr/sbin/numa-ctl disable >/dev/null 2>&1 || true
+    /etc/init.d/numa stop >/dev/null 2>&1 || true
+fi
+
+exit 0
