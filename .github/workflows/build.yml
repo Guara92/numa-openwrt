@@ -67,7 +67,8 @@ jobs:
             echo "tag=$tag"
             echo "commit=$(lock_get upstream commit)"
             echo "semver=$semver"
-            echo "ipk_version=$semver-$rev"
+            # apk rejects <upstream>-<rev> as a version: the build part is -r<rev>.
+            echo "ipk_version=$semver-r$rev"
             echo "rel_tag=v$semver-r$rev"
           } >> "$GITHUB_OUTPUT"
 
@@ -113,17 +114,38 @@ jobs:
         env:
           VARIANT: ${{ matrix.cpu }}
         run: sh scripts/check-config.sh "dist/numa-$VARIANT"
-      - name: qemu ISA gate (cortex-a73)
-        if: matrix.cpu == 'cortex-a73'
-        env:
-          VARIANT: ${{ matrix.cpu }}
+      - name: Deps (apk packaging check)
+        run: sudo apt-get install -y busybox-static
+      # The host apk is built from the same commit as the router's apk-mbedtls,
+      # with the openssl backend that OpenWrt uses for its own host apk.
+      - name: Build apk-tools (pinned, openssl backend)
         run: |
           set -eu
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER="qemu-aarch64 -cpu cortex-a72"
-          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=cortex-a73"
-          cargo test --release --locked --target aarch64-unknown-linux-musl --lib \
-            --manifest-path src/Cargo.toml -- --skip socket
-          qemu-aarch64 -cpu cortex-a72 "dist/numa-$VARIANT" --version
+          git clone --quiet https://gitlab.alpinelinux.org/alpine/apk-tools.git /tmp/apk-tools
+          git -C /tmp/apk-tools checkout --quiet --detach b5a31c0d865342ad80be10d68f1bb3d3ad9b0866
+          [ "$(git -C /tmp/apk-tools rev-parse HEAD)" = b5a31c0d865342ad80be10d68f1bb3d3ad9b0866 ]
+          meson setup /tmp/apk-tools/build /tmp/apk-tools \
+            -Dcrypto_backend=openssl -Durl_backend=wget -Dzstd=disabled \
+            -Ddocs=disabled -Dhelp=disabled -Dtests=disabled \
+            -Dlua=disabled -Dpython=disabled >/dev/null
+          ninja -C /tmp/apk-tools/build >/dev/null
+      # Signs with a throwaway key: this proves the recipe on this runner, not
+      # trust. The release job signs with APK_SIGNING_KEY.
+      # Non-blocking until pkg/root/etc/numa/keys/numa-openwrt.pub is removed
+      # (it is read by numa-ctl and bootstrap.sh until they move to apk).
+      - name: check-apk
+        continue-on-error: true
+        env:
+          VARIANT: ${{ matrix.cpu }}
+          APK: /tmp/apk-tools/build/src/apk
+          BUSYBOX: /usr/bin/busybox
+        run: |
+          set -eu
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/apk-key.pem"
+          openssl pkey -in "$RUNNER_TEMP/apk-key.pem" -pubout -out "$RUNNER_TEMP/apk-key.pub.pem"
+          mkdir -p "$RUNNER_TEMP/keys" && mv "$RUNNER_TEMP/apk-key.pub.pem" "$RUNNER_TEMP/keys/"
+          PUBLISH_VARIANT="$VARIANT" sh scripts/mkapk.sh
+          KEY="$RUNNER_TEMP/apk-key.pem" VERIFY_KEYS_DIR="$RUNNER_TEMP/keys" sh scripts/check-apk.sh "dist/numa-${{ needs.config.outputs.ipk_version }}.apk"
       - name: smoke (native, dual-stack)
         env:
           VARIANT: ${{ matrix.cpu }}

@@ -36,6 +36,9 @@ semver=${tag#v}
 version=${VERSION:-$semver-r$rev}
 
 key=${KEY:-${APK_SIGNING_KEY:-}}
+# OUT_DIR lets the package check rebuild into a temp dir without touching dist/,
+# whose numa-* glob the release job uploads.
+outdir=${OUT_DIR:-$root/dist}
 [ -n "$key" ] || { echo "set KEY=/path/to/signing-key.pem" >&2; exit 1; }
 [ -f "$key" ] || { echo "KEY=$key is not a file" >&2; exit 1; }
 command -v "$APK" >/dev/null 2>&1 || { echo "missing '$APK' (set APK=/path/to/apk)" >&2; exit 1; }
@@ -69,7 +72,7 @@ export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 
 desc="Portable DNS resolver (upstream numa), static musl build. Built from $tag ($up_commit) with $variant CPU tuning. The config is generated on the router with numa-ctl gen-config; nothing is started on install."
 
-mkdir -p "$root/dist"
+mkdir -p "$outdir"
 
 # mkpkg records the real uid/gid of the staged files; unshare -r maps the
 # build user to root so the package ships root:root.
@@ -88,14 +91,17 @@ unshare -r "$APK" mkpkg \
     --sign-key "$key" \
     --output "$work/numa-$version.apk"
 
-out="$root/dist/numa-$version.apk"
-mv "$work/numa-$version.apk" "$out"
-sha256sum "$out" | sed "s|  .*/|  |" > "$out.sha256"
+out="$outdir/numa-$version.apk"
 
 # --keys-dir is resolved relative to --root, so it must be absolute: a relative
-# path loads no key and the package verifies as UNTRUSTED.
+# path loads no key and the package verifies as UNTRUSTED. The package is
+# verified before it reaches the output dir: an untrusted one is not left
+# beside the release artifacts.
 if [ -n "${VERIFY_KEYS_DIR:-}" ]; then
-    "$APK" verify --keys-dir "$(cd "$VERIFY_KEYS_DIR" && pwd)" "$out" >&2
+    "$APK" verify --keys-dir "$(cd "$VERIFY_KEYS_DIR" && pwd)" "$work/numa-$version.apk" >&2
 fi
+
+mv "$work/numa-$version.apk" "$out"
+sha256sum "$out" | sed "s|  .*/|  |" > "$out.sha256"
 
 echo "mkapk: $(basename "$out") ($(stat -c %s "$out") bytes)"
