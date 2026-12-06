@@ -134,10 +134,12 @@ jobs:
           ninja -C /tmp/apk-tools/build >/dev/null
       # Signs with a throwaway key: this proves the recipe on this runner, not
       # trust. The release job signs with APK_SIGNING_KEY.
-      # Non-blocking until pkg/root/etc/numa/keys/numa-openwrt.pub is removed
-      # (it is read by numa-ctl and bootstrap.sh until they move to apk).
+      #
+      # One FAIL is tolerated until pkg/root/etc/numa/keys/numa-openwrt.pub is
+      # removed in the move to apk: numa-ctl and bootstrap.sh still read it.
+      # Any other failure fails the job, so the tolerated one cannot hide
+      # a broken check.
       - name: check-apk
-        continue-on-error: true
         env:
           VARIANT: ${{ matrix.cpu }}
           APK: /tmp/apk-tools/build/src/apk
@@ -147,8 +149,15 @@ jobs:
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/apk-key.pem"
           openssl pkey -in "$RUNNER_TEMP/apk-key.pem" -pubout -out "$RUNNER_TEMP/apk-key.pub.pem"
           mkdir -p "$RUNNER_TEMP/keys" && mv "$RUNNER_TEMP/apk-key.pub.pem" "$RUNNER_TEMP/keys/"
-          PUBLISH_VARIANT="$VARIANT" sh scripts/mkapk.sh
-          KEY="$RUNNER_TEMP/apk-key.pem" VERIFY_KEYS_DIR="$RUNNER_TEMP/keys" sh scripts/check-apk.sh "dist/numa-${{ needs.config.outputs.ipk_version }}.apk"
+          PUBLISH_VARIANT="$VARIANT" KEY="$RUNNER_TEMP/apk-key.pem" sh scripts/mkapk.sh
+          KEY="$RUNNER_TEMP/apk-key.pem" VERIFY_KEYS_DIR="$RUNNER_TEMP/keys" \
+            sh scripts/check-apk.sh "dist/numa-${{ needs.config.outputs.ipk_version }}.apk" \
+            > "$RUNNER_TEMP/check-apk.log" 2>&1 || true
+          grep -E '^(PASS|FAIL|check-apk:)' "$RUNNER_TEMP/check-apk.log"
+          # Fail unless every FAIL line is the one tolerated above. A crash or
+          # a setup error prints no PASS lines, and fails here too.
+          bad=$(grep '^FAIL:' "$RUNNER_TEMP/check-apk.log" | grep -v '^FAIL: file set:' || true)
+          [ -z "$bad" ] && grep -q '^PASS: verify' "$RUNNER_TEMP/check-apk.log"
       - name: smoke (native, dual-stack)
         env:
           VARIANT: ${{ matrix.cpu }}
