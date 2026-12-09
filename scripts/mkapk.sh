@@ -74,9 +74,15 @@ desc="Portable DNS resolver (upstream numa), static musl build. Built from $tag 
 
 mkdir -p "$outdir"
 
-# mkpkg records the real uid/gid of the staged files; unshare -r maps the
-# build user to root so the package ships root:root.
-unshare -r "$APK" mkpkg \
+# mkpkg records the real uid/gid of the staged files. For a build user,
+# unshare -r maps it to root so the package ships root:root. Real root needs
+# no mapping, and one would leave files owned by other users unreadable
+# inside the namespace.
+rootns() {
+    if [ "$(id -u)" = 0 ]; then "$@"; else unshare -r "$@"; fi
+}
+
+rootns "$APK" mkpkg \
     --info "name:numa" \
     --info "version:$version" \
     --info "arch:$ARCH" \

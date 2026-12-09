@@ -44,7 +44,9 @@ check() {
 installed_version() { "$APK" list --root "$1" -I numa | awk '{print $1}'; }
 
 # apk chroots into the target root and mounts /proc and /dev there, which
-# needs a mount namespace; -r maps the build user to root. Hooks run chrooted
+# needs a mount namespace. For a build user, -r maps it to root; real root
+# needs no mapping, and one would leave files owned by other users unreadable.
+# Hooks run chrooted
 # from <root>/lib/apk/exec with a PATH-only environment, so the root needs a
 # shell: a static busybox supplies it without host libraries.
 seed_root() { # seed_root <dir>
@@ -61,7 +63,10 @@ seed_root() { # seed_root <dir>
 }
 
 add() { # add <root> <file.apk>
-    unshare -r -m "$APK" add --root "$1" --arch "$ARCH" "$2"
+    _root=$1
+    _apk=$2
+    if [ "$(id -u)" = 0 ]; then set -- unshare -m; else set -- unshare -r -m; fi
+    "$@" "$APK" add --root "$_root" --arch "$ARCH" "$_apk"
 }
 
 
