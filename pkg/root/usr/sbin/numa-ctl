@@ -720,7 +720,7 @@ upstream_stats() {
         echo 'upstreams: unavailable (API down or token rejected)'
         return 0
     fi
-    _us_i=0
+    _us_i=0; _us_tot=0; _us_pfail=''; _us_pzero=''; _us_fk=''; _us_fa=''
     printf 'upstreams:\n'
     while :; do
         _us_a=$(jsonfilter -s "$_us_j" -e "@.upstreams[$_us_i].addr" 2>/dev/null || true)
@@ -735,9 +735,51 @@ upstream_stats() {
             "${_us_p:--}" \
             "$([ "$_us_f" = true ] && echo '  asked-first')" \
             "$([ "$_us_x" = true ] && echo '  FAILED')"
+        _us_tot=$((_us_tot + ${_us_n:-0}))
+        [ "$_us_f" != true ] || { _us_fk=$_us_k; _us_fa=$_us_a; }
+        if [ "$_us_k" = primary ]; then
+            [ "$_us_x" != true ] || _us_pfail="$_us_pfail $_us_a"
+            [ "${_us_n:-0}" -ne 0 ] || _us_pzero="$_us_pzero $_us_a"
+        fi
         _us_i=$((_us_i + 1))
     done
-    [ "$_us_i" -gt 0 ] || echo '  (none reported)'
+    [ "$_us_i" -gt 0 ] || { echo '  (none reported)'; return 0; }
+
+    # failed = 20 strikes in numa; answers count since numa started.
+    [ -z "$_us_pfail" ] || log "WARN: primary upstream marked failed:$_us_pfail; the fallback is carrying the traffic"
+    if [ "$_us_fk" != primary ] && [ "$_us_i" -gt 1 ]; then
+        log "WARN: ${_us_fa:-?} (a fallback) is asked first, not the primary"
+    fi
+    if [ -n "$_us_pzero" ] && [ "$_us_tot" -gt 0 ]; then
+        log "WARN: primary upstream has answered no query since numa started:$_us_pzero"
+    fi
+}
+
+# Contents of the chains GL's dns_dispatcher jumps to. They are empty until a
+# GL UI toggle fills them; filled, they can redirect client DNS away from numa
+# and dnsmasq.
+dispatcher_report() {
+    _dd_targets=$(nft list chain inet dns_table dns_dispatcher 2>/dev/null \
+        | sed -n 's/^[[:space:]]*jump[[:space:]]*//p')
+    if [ -z "$_dd_targets" ]; then
+        echo 'dns_dispatcher: not present'
+        return 0
+    fi
+    printf 'dns_dispatcher:\n'
+    _dd_bad=0
+    for _c in $_dd_targets; do
+        _dd_rules=$(nft list chain inet dns_table "$_c" 2>/dev/null | awk '
+            /^table / || /^[[:space:]]*chain / || /^[[:space:]]*}[[:space:]]*$/ { next }
+            { sub(/^[[:space:]]+/, ""); print }')
+        if [ -z "$_dd_rules" ]; then
+            printf '  %s: empty\n' "$_c"
+        else
+            printf '  %s:\n' "$_c"
+            printf '%s\n' "$_dd_rules" | sed 's/^/    /'
+            _dd_bad=1
+        fi
+    done
+    [ "$_dd_bad" = 0 ] || log "WARN: dns_dispatcher has rules: client DNS on :53 may be redirected away from numa (see the chains above)"
 }
 
 cron_report() {
@@ -755,6 +797,8 @@ cron_report() {
 
 cmd_status() {
     printf 'version:   installed=%s\n' "$(installed_version)"
+    _pkg=$(installed_pkg || true)
+    printf 'package:   %s\n' "${_pkg:-none}"
     _pid=$(numa_pid)
     printf 'pid:       %s\n' "${_pid:-none}"
     _dport=$(uci -q get dhcp.@dnsmasq[0].port || true)
@@ -775,7 +819,7 @@ cmd_status() {
     if [ -n "$_pid" ]; then upstream_stats; fi
     printf 'resolv.conf:\n'; sed 's/^/  /' /tmp/resolv.conf 2>/dev/null || true
     printf 'failed_open: %s\n' "$([ -f "$STATE_DIR/FAILED_OPEN" ] && echo yes || echo no)"
-    printf 'install:  %s\n' "$(installed_pkg)"
+    dispatcher_report
     cron_report
 }
 
