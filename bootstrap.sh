@@ -95,7 +95,7 @@ case ${apk##*/} in
 esac
 
 mkdir -p "$KEYDIR"
-cp "$pem" "$KEYDIR/numa-openwrt.pem"
+[ "$pem" -ef "$KEYDIR/numa-openwrt.pem" ] || cp "$pem" "$KEYDIR/numa-openwrt.pem"
 chmod 0644 "$KEYDIR/numa-openwrt.pem"
 
 apk add "$apk" || die "apk add failed"
