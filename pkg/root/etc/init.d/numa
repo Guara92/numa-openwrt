@@ -45,7 +45,7 @@ start_service() {
     [ -f /etc/numa/numa.env ] && . /etc/numa/numa.env
 
     # mimalloc reserves a 1 GiB virtual arena by default; 64 MiB is ample here
-    # and cuts VmSize ~12x with no qps/CPU change (docs/BENCH-mimalloc.md).
+    # and cuts VmSize ~12x with no qps/CPU change (docs/DECISIONS.md).
     MIMALLOC_ARENA_RESERVE=${MIMALLOC_ARENA_RESERVE:-64M}
 
     procd_open_instance
