@@ -54,6 +54,9 @@ trap 'rm -rf "$work"' EXIT INT TERM
 stage="$work/root"
 cp -a "$root/pkg/root/." "$stage/"
 install -m 0755 "$bin" "$stage/usr/sbin/numa"
+# mkpkg records the staged files' real owner. Root gets uid 0 but keeps the
+# invoking user's group (runner on CI), so set the group explicitly.
+if [ "$(id -u)" = 0 ]; then chown -R 0:0 "$stage"; fi
 
 # sysupgrade subtracts these paths from the overlay backup: the new firmware's
 # package manager reinstalls them. /lib/upgrade/keep.d/numa puts /etc/numa back
