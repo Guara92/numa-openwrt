@@ -38,7 +38,7 @@ jobs:
       tag: ${{ steps.read.outputs.tag }}
       commit: ${{ steps.read.outputs.commit }}
       semver: ${{ steps.read.outputs.semver }}
-      ipk_version: ${{ steps.read.outputs.ipk_version }}
+      pkg_version: ${{ steps.read.outputs.pkg_version }}
       rel_tag: ${{ steps.read.outputs.rel_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,7 +68,7 @@ jobs:
             echo "commit=$(lock_get upstream commit)"
             echo "semver=$semver"
             # apk rejects <upstream>-<rev> as a version: the build part is -r<rev>.
-            echo "ipk_version=$semver-r$rev"
+            echo "pkg_version=$semver-r$rev"
             echo "rel_tag=v$semver-r$rev"
           } >> "$GITHUB_OUTPUT"
 
@@ -87,7 +87,7 @@ jobs:
       - name: Deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools qemu-user bind9-dnsutils file llvm binutils
+          sudo apt-get install -y musl-tools bind9-dnsutils file llvm binutils
       - name: prepare-src
         run: sh scripts/prepare-src.sh
       # After prepare-src: the Cargo workspace lives in src/, so this is the
@@ -138,16 +138,14 @@ jobs:
       # Runs as root: this runner image blocks unprivileged user namespaces, so
       # `unshare -r` cannot map the user to root outside sudo.
       #
-      # One FAIL is tolerated until pkg/root/etc/numa/keys/numa-openwrt.pub is
-      # removed in the move to apk: numa-ctl and bootstrap.sh still read it.
-      # Any other failure fails the job, so the tolerated one cannot hide
-      # a broken check.
+      # Any FAIL fails the job, and so does a log that stops before the check's
+      # final line.
       - name: check-apk
         env:
           VARIANT: ${{ matrix.cpu }}
           APK: /tmp/apk-tools/build/src/apk
           BUSYBOX: /usr/bin/busybox
-          VER: ${{ needs.config.outputs.ipk_version }}
+          VER: ${{ needs.config.outputs.pkg_version }}
         run: |
           set -eu
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$RUNNER_TEMP/apk-key.pem"
@@ -174,10 +172,8 @@ jobs:
           # The check must reach its last line: a check that stops early prints
           # no unexpected FAIL, and would otherwise pass.
           grep -q '^check-apk: ' "$log"
-          # Fail unless every FAIL line is the one tolerated above. A crash or
-          # a setup error prints no PASS lines, and fails here too.
-          bad=$(grep '^FAIL:' "$log" | grep -v '^FAIL: file set:' || true)
-          [ -z "$bad" ] && grep -q '^PASS: verify' "$log"
+          # A crash or a setup error prints no PASS lines, and fails here too.
+          ! grep -q '^FAIL:' "$log" && grep -q '^PASS: verify' "$log"
       - name: smoke (native, dual-stack)
         env:
           VARIANT: ${{ matrix.cpu }}
@@ -207,30 +203,44 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
-        with:
-          toolchain: ${{ needs.config.outputs.rust }}
       - name: Deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot
-      - name: Build usign (pinned)
+          sudo apt-get install -y meson ninja-build pkg-config libssl-dev zlib1g-dev
+      # Same recipe and pin as the build job's check.
+      - name: Build apk-tools (pinned, openssl backend)
         run: |
           set -eu
-          git clone --quiet https://github.com/openwrt/usign.git /tmp/usign
-          git -C /tmp/usign checkout --quiet c4c72b1b07945ee192361dc751291a7c98d6adcd
-          cmake -S /tmp/usign -B /tmp/usign/build >/dev/null
-          cmake --build /tmp/usign/build >/dev/null
-      - name: Package
+          git clone --quiet https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
+          git -C /tmp/apk-tools checkout --quiet --detach b5a31c0d865342ad80be10d68f1bb3d3ad9b0866
+          [ "$(git -C /tmp/apk-tools rev-parse HEAD)" = b5a31c0d865342ad80be10d68f1bb3d3ad9b0866 ]
+          meson setup /tmp/apk-tools/build /tmp/apk-tools \
+            -Dcrypto_backend=openssl -Durl_backend=wget -Dzstd=disabled \
+            -Ddocs=disabled -Dhelp=disabled -Dtests=disabled \
+            -Dlua=disabled -Dpython=disabled >/dev/null
+          ninja -C /tmp/apk-tools/build >/dev/null
+      # mkapk.sh verifies the package against keys/numa-openwrt.pem before it
+      # reaches dist/, so a signing secret that does not match the committed
+      # public key fails here and nothing is released. Runs as root for the same
+      # reason as the build job's check.
+      - name: Package and sign
         env:
-          VERSION: ${{ needs.config.outputs.ipk_version }}
           PUBLISH_VARIANT: ${{ needs.config.outputs.publish }}
-          USIGN_SECRET_KEY: ${{ secrets.USIGN_SECRET_KEY }}
+          VERSION: ${{ needs.config.outputs.pkg_version }}
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+          APK: /tmp/apk-tools/build/src/apk
         run: |
           set -eu
-          PUBLISH_VARIANT="$PUBLISH_VARIANT" VERSION="$VERSION" sh scripts/mkipk.sh
-          USIGN=/tmp/usign/build/usign \
-            VERSION="$VERSION" sh scripts/mkmanifest.sh
+          umask 077
+          printf '%s\n' "$APK_SIGNING_KEY" > "$RUNNER_TEMP/apk-signing.pem"
+          owner=$(stat -c %u:%g dist)
+          sudo -u root sh -c '
+            set -eu
+            APK=$4 PUBLISH_VARIANT=$1 VERSION=$2 KEY=$3 VERIFY_KEYS_DIR=keys \
+              sh scripts/mkapk.sh
+            chown "$5" "dist/numa-$2.apk" "dist/numa-$2.apk.sha256"
+          ' sh "$PUBLISH_VARIANT" "$VERSION" "$RUNNER_TEMP/apk-signing.pem" "$APK" "$owner"
+          rm -f "$RUNNER_TEMP/apk-signing.pem"
       - name: Refuse to overwrite an existing release tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -240,21 +250,16 @@ jobs:
             echo "tag $REL_TAG already exists; bump build.rev" >&2
             exit 1
           fi
+      # dist/numa-*: the package and its .sha256, the two raw binaries, and their
+      # .sha256 and .info (numa-ctl stage --variant checks the .sha256).
       - name: Attest provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/numa_*.ipk
-            dist/numa-*
-            dist/manifest.json
+          subject-path: dist/numa-*
       - name: Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.config.outputs.rel_tag }}
           name: ${{ needs.config.outputs.rel_tag }}
-          files: |
-            dist/numa_*.ipk
-            dist/numa-*
-            dist/manifest.json
-            dist/manifest.json.sig
+          files: dist/numa-*
           fail_on_unmatched_files: true

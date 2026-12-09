@@ -1,11 +1,8 @@
-# usign secret key - never commit
+# private keys - never commit
 *.sec
 *.private-key.pem
 # apk signing key: keys/*.key.pem is the private half (APK_SIGNING_KEY secret)
 keys/*.key.pem
-
-# Agent brief: contains live site data (IPs/hostnames), keep local only
-PLAN.md
 
 # Downloaded upstream release artifacts
 *.tar.gz
