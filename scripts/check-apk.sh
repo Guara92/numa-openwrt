@@ -1,7 +1,9 @@
 #!/bin/sh
 # Check a built apk the way the router installs it.
-# Usage: KEY=signing-key.pem [APK=/path/to/apk] [BUSYBOX=/path/to/busybox] \
-#        [VERIFY_KEYS_DIR=dir] [PUBLISH_VARIANT=v] check-apk.sh <file.apk>
+# Usage: KEY=signing-key.pem PUBLISH_VARIANT=v [APK=/path/to/apk] \
+#        [BUSYBOX=/path/to/busybox] [VERIFY_KEYS_DIR=dir] check-apk.sh <file.apk>
+#
+# PUBLISH_VARIANT names the built binary in dist/ that the two rebuilds pack.
 #
 # KEY is the key that signed <file.apk>. The trust dir defaults to the repo's
 # keys/, so a package signed with a throwaway key needs VERIFY_KEYS_DIR.
@@ -17,6 +19,7 @@ apk_new=$1
 [ -n "${KEY:-}" ] && [ -f "$KEY" ] || { echo "set KEY=/path/to/signing-key.pem" >&2; exit 1; }
 command -v "$APK" >/dev/null 2>&1 || { echo "missing '$APK' (set APK=/path/to/apk)" >&2; exit 1; }
 command -v "$BUSYBOX" >/dev/null 2>&1 || { echo "missing '$BUSYBOX' (set BUSYBOX=/path/to/busybox)" >&2; exit 1; }
+: "${PUBLISH_VARIANT:?set PUBLISH_VARIANT to the variant that built the apk}"
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 keys=${VERIFY_KEYS_DIR:-$root/keys}
@@ -134,8 +137,8 @@ check "post-install ran: /etc/numa/state is 700" \
 ver=$("$APK" adbdump "$apk_new" | awk '/^  version: /{print $2; exit}')
 prev_ver=${ver%-r*}-r0
 prev="$work/prev/numa-$prev_ver.apk"
-OUT_DIR="$work/prev" VERSION="$prev_ver" KEY="$KEY" \
-    sh "$root/scripts/mkapk.sh" >/dev/null
+OUT_DIR="$work/prev" VERSION="$prev_ver" PUBLISH_VARIANT="$PUBLISH_VARIANT" KEY="$KEY" \
+    sh "$root/scripts/mkapk.sh" >&2
 
 r="$work/root-b"
 seed_root "$r"
@@ -163,7 +166,8 @@ check "package has /lib/upgrade/keep.d/numa" \
     has_keep_d "$(package_files "$apk_new")"
 
 again="$work/again"
-OUT_DIR="$again" KEY="$KEY" sh "$root/scripts/mkapk.sh" >/dev/null
+OUT_DIR="$again" VERSION="$ver" PUBLISH_VARIANT="$PUBLISH_VARIANT" KEY="$KEY" \
+    sh "$root/scripts/mkapk.sh" >&2
 check "rebuild is byte-identical" cmp -s "$apk_new" "$again/numa-$ver.apk"
 
 [ "$fail" = 0 ] || { echo "check-apk: FAILED" >&2; exit 1; }

@@ -164,16 +164,20 @@ jobs:
             TMPDIR=$(dirname "$4")
             APK=$6 BUSYBOX=$7 PUBLISH_VARIANT=$1 KEY=$2 sh scripts/mkapk.sh
             chown "$5" "dist/numa-$3.apk" "dist/numa-$3.apk.sha256"
-            APK=$6 BUSYBOX=$7 KEY=$2 VERIFY_KEYS_DIR=$4 \
+            APK=$6 BUSYBOX=$7 PUBLISH_VARIANT=$1 KEY=$2 VERIFY_KEYS_DIR=$4 \
               sh scripts/check-apk.sh "dist/numa-$3.apk" > "$4/../check-apk.log" 2>&1 || true
             chown "$5" "$4/../check-apk.log"
           ' sh "$VARIANT" "$RUNNER_TEMP/apk-key.pem" "$VER" "$RUNNER_TEMP/keys" "$owner" \
             "$APK" "$BUSYBOX"
-          grep -E '^(PASS|FAIL|check-apk:)' "$RUNNER_TEMP/check-apk.log"
+          log="$RUNNER_TEMP/check-apk.log"
+          grep -E '^(PASS|FAIL|check-apk:)' "$log"
+          # The check must reach its last line: a check that stops early prints
+          # no unexpected FAIL, and would otherwise pass.
+          grep -q '^check-apk: ' "$log"
           # Fail unless every FAIL line is the one tolerated above. A crash or
           # a setup error prints no PASS lines, and fails here too.
-          bad=$(grep '^FAIL:' "$RUNNER_TEMP/check-apk.log" | grep -v '^FAIL: file set:' || true)
-          [ -z "$bad" ] && grep -q '^PASS: verify' "$RUNNER_TEMP/check-apk.log"
+          bad=$(grep '^FAIL:' "$log" | grep -v '^FAIL: file set:' || true)
+          [ -z "$bad" ] && grep -q '^PASS: verify' "$log"
       - name: smoke (native, dual-stack)
         env:
           VARIANT: ${{ matrix.cpu }}
