@@ -1,74 +1,119 @@
 #!/bin/sh
-# First install of numa on the router. Run as root.
-# Usage: [NUMA_OPENWRT_REPO=owner/repo] bootstrap.sh [pubkey-file]
+# Install numa on the router. Run as root.
+# Usage: bootstrap.sh [--repair] PUBKEY.pem NUMA.apk|URL
 #
-# The public key is trusted out-of-band: pass it here (scp'd from the repo) or
-# install it to /etc/numa/keys/numa-openwrt.pub beforehand. Everything else is
-# verified against it.
+# PUBKEY.pem is the public half of the signing key (keys/numa-openwrt.pem in
+# the repo), trusted out-of-band. NUMA.apk is a file on the router or an
+# http(s) URL of one release asset; that single download is the only network
+# access. apk verifies the package signature against /etc/apk/keys/.
+#
+# --repair first puts dnsmasq back on :53 when a firmware flash left it on
+# :5354 with numa gone (the router then has no DNS).
 set -eu
 
-PUBKEY=/etc/numa/keys/numa-openwrt.pub
+KEYDIR=/etc/apk/keys
 STATE_DIR=/etc/numa/state
-REPO=${NUMA_OPENWRT_REPO:-Guara92/numa-openwrt}
-BASE="https://github.com/$REPO/releases/latest/download"
+PKGCACHE=/etc/numa/pkgcache
 
 log() { logger -t numa-bootstrap "$*" 2>/dev/null || true; echo "bootstrap: $*"; }
 die() { echo "bootstrap: ERROR: $*" >&2; exit 1; }
 
+repair=0
+if [ "${1:-}" = --repair ]; then repair=1; shift; fi
+[ $# -eq 2 ] || die "usage: bootstrap.sh [--repair] PUBKEY.pem NUMA.apk|URL"
 [ "$(id -u)" = 0 ] || die "run as root"
 
-if [ -n "${1:-}" ]; then
-    mkdir -p "$(dirname "$PUBKEY")"
-    cp "$1" "$PUBKEY"
-    chmod 0644 "$PUBKEY"
+pem=$1
+src=$2
+
+[ -f "$pem" ] || die "no such file: $pem"
+if grep -q 'PRIVATE KEY' "$pem"; then
+    die "$pem holds a private key; pass the public half (keys/numa-openwrt.pem)"
 fi
-[ -f "$PUBKEY" ] || die "no public key at $PUBKEY (pass the file as \$1)"
+grep -q 'BEGIN PUBLIC KEY' "$pem" || die "$pem is not a PEM public key"
 
-for t in usign jsonfilter opkg; do
-    command -v "$t" >/dev/null 2>&1 || die "missing $t"
-done
-command -v curl >/dev/null 2>&1 || command -v uclient-fetch >/dev/null 2>&1 \
-    || die "missing curl or uclient-fetch"
+restore_opt() { # restore_opt KEY: set or delete one option from the snapshot
+    grep -q "^$1=" "$STATE_DIR/dnsmasq.orig" || return 0
+    v=$(sed -n "s/^$1=//p" "$STATE_DIR/dnsmasq.orig")
+    if [ -n "$v" ]; then
+        uci set "dhcp.@dnsmasq[0].$1=$v"
+    else
+        uci -q delete "dhcp.@dnsmasq[0].$1" || true
+    fi
+}
 
-mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
+repair_dnsmasq() {
+    port=$(uci -q get dhcp.@dnsmasq[0].port || true)
+    if [ "$port" != 5354 ]; then
+        log "repair: dnsmasq port is ${port:-53}; nothing to do"
+        return 0
+    fi
+    if [ -f "$STATE_DIR/dnsmasq.orig" ]; then
+        for k in port noresolv localuse; do restore_opt "$k"; done
+    else
+        uci -q delete dhcp.@dnsmasq[0].port || true
+        noresolv=$(uci -q get dhcp.@dnsmasq[0].noresolv || true)
+        servers=$(uci -q get dhcp.@dnsmasq[0].server || true)
+        # noresolv=1 is legitimate next to explicit server= entries; without
+        # them dnsmasq has no upstream at all.
+        if [ "$noresolv" = 1 ] && [ -z "$servers" ]; then
+            uci -q delete dhcp.@dnsmasq[0].noresolv || true
+        fi
+    fi
+    uci commit dhcp
+    /etc/init.d/dnsmasq restart
+
+    i=0
+    while [ "$i" -lt 20 ]; do
+        r=$(dig +short +time=2 +tries=1 -p 53 @127.0.0.1 example.com A 2>/dev/null | head -n1)
+        case "$r" in
+            ""|*[!0-9.]*) ;;
+            *) rm -f "$STATE_DIR/dnsmasq.orig"; log "repair: dnsmasq answers on :53"; return 0 ;;
+        esac
+        i=$((i + 1)); sleep 1
+    done
+    die "repair: dnsmasq restarted but example.com does not resolve on :53"
+}
+
+[ "$repair" = 0 ] || repair_dnsmasq
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 
-# curl first: uclient-fetch cannot fetch from github.com on some builds (it
-# connects but never sends the request once SNI is set) while curl succeeds.
-fetch() {
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -m 300 -o "$2" "$1" && return 0
-        rm -f "$2"
-    fi
-    command -v uclient-fetch >/dev/null 2>&1 || die "no curl or uclient-fetch"
-    uclient-fetch -q -O "$2" "$1" || { rm -f "$2"; return 1; }
-}
+case "$src" in
+    http://*|https://*)
+        apk=$work/${src##*/}
+        curl -fsSL -m 300 -o "$apk" "$src" || die "download failed: $src"
+        ;;
+    /*) apk=$src ;;
+    *) apk=$PWD/$src ;;
+esac
+[ -f "$apk" ] || die "no such file: $apk"
+case ${apk##*/} in
+    numa-*.apk) ;;
+    *) die "expected numa-<version>.apk, got ${apk##*/}" ;;
+esac
 
-fetch "$BASE/manifest.json" "$work/manifest.json" || die "manifest download failed"
-fetch "$BASE/manifest.json.sig" "$work/manifest.json.sig" || die "signature download failed"
-usign -V -m "$work/manifest.json" -s "$work/manifest.json.sig" -p "$PUBKEY" \
-    || die "manifest signature verification failed"
+mkdir -p "$KEYDIR"
+cp "$pem" "$KEYDIR/numa-openwrt.pem"
+chmod 0644 "$KEYDIR/numa-openwrt.pem"
 
-ver=$(jsonfilter -i "$work/manifest.json" -e '$.version')
-sha=$(jsonfilter -i "$work/manifest.json" -e '$.ipk.sha256')
-ipk="numa_${ver}_aarch64_cortex-a53.ipk"
-fetch "$BASE/$ipk" "$work/$ipk" || die "ipk download failed"
-got=$(sha256sum "$work/$ipk" | cut -d' ' -f1)
-[ "$got" = "$sha" ] || die "ipk sha256 mismatch"
+apk add "$apk" || die "apk add failed"
 
-opkg install "$work/$ipk" || die "opkg install failed"
-pkgcache=/etc/numa/pkgcache
-mkdir -p "$pkgcache"
-cp "$work/$ipk" "$pkgcache/$ipk"
-sha256sum "$pkgcache/$ipk" | cut -d' ' -f1 > "$pkgcache/$ipk.sha256"
-opkg install bind-dig || log "WARN: bind-dig install failed; probe needs it"
+# numa-ctl rollback and upgrade work from this cache; keep the two newest.
+mkdir -p "$PKGCACHE"
+name=${apk##*/}
+cp "$apk" "$PKGCACHE/.$name.tmp"
+mv -f "$PKGCACHE/.$name.tmp" "$PKGCACHE/$name"
+touch "$PKGCACHE/$name"
+# shellcheck disable=SC2012
+ls -t "$PKGCACHE"/numa-*.apk | sed -n '3,$p' | while read -r f; do rm -f "$f"; done
 
-log "installed numa $ver (no service started)"
-cat <<'EOF'
+log "installed ${name%.apk} (no service started)"
+cat <<EOF
 Next steps:
   1. numa-ctl gen-config --apply
-  2. numa-ctl stage --ipk /etc/numa/pkgcache/<ipk>   (or --variant)
+  2. numa-ctl stage --apk $PKGCACHE/$name
   3. numa-ctl enable
   4. test one client: set its DNS to the router
   5. numa-ctl cutover lan

@@ -7,4 +7,8 @@ if [ -x /usr/sbin/numa-ctl ]; then
     /etc/init.d/numa stop >/dev/null 2>&1 || true
 fi
 
+# The watchdog entry is useless without the package; the guard in the cron line
+# keeps it silent if this does not run.
+sed -i '/numa-ctl watchdog/d' /etc/crontabs/root 2>/dev/null || true
+
 exit 0
