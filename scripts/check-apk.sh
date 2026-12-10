@@ -124,7 +124,7 @@ owners=$("$APK" adbdump "$apk_new" | awk '/^ +(user|group): /{print $2}' | sort 
 check "package is root:root (got: $owners)" [ "$owners" = "root " ]
 
 got=$(package_files "$apk_new")
-want=$(printf '%s\n' "$expected" | LC_ALL=C sort)
+want=$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort)
 check "file set:
 $got" [ "$got" = "$want" ]
 if [ "$got" != "$want" ]; then
