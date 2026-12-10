@@ -124,8 +124,15 @@ owners=$("$APK" adbdump "$apk_new" | awk '/^ +(user|group): /{print $2}' | sort 
 check "package is root:root (got: $owners)" [ "$owners" = "root " ]
 
 got=$(package_files "$apk_new")
+want=$(printf '%s\n' "$expected" | LC_ALL=C sort)
 check "file set:
-$got" [ "$got" = "$(printf '%s\n' "$expected" | LC_ALL=C sort)" ]
+$got" [ "$got" = "$want" ]
+if [ "$got" != "$want" ]; then
+    echo "file set diff (expected -> got):" >&2
+    printf '%s\n' "$want" > "$work/files.want"
+    printf '%s\n' "$got" > "$work/files.got"
+    diff "$work/files.want" "$work/files.got" >&2 || true
+fi
 
 check "post-install ran: /etc/numa/state is 700" \
     [ "$(stat -c %a "$r/etc/numa/state" 2>/dev/null || true)" = 700 ]

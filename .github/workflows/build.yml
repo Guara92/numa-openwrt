@@ -168,7 +168,7 @@ jobs:
           ' sh "$VARIANT" "$RUNNER_TEMP/apk-key.pem" "$VER" "$RUNNER_TEMP/keys" "$owner" \
             "$APK" "$BUSYBOX"
           log="$RUNNER_TEMP/check-apk.log"
-          grep -E '^(PASS|FAIL|check-apk:)' "$log"
+          cat "$log"
           # The check must reach its last line: a check that stops early prints
           # no unexpected FAIL, and would otherwise pass.
           grep -q '^check-apk: ' "$log"
