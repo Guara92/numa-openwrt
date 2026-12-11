@@ -174,7 +174,9 @@ sh /tmp/bootstrap.sh --repair /tmp/numa-openwrt.pem /tmp/numa-<version>.apk
 
 With `state/dnsmasq.orig` present it restores exactly what the snapshot holds.
 Without it, it deletes `port`, and deletes `noresolv` only when dnsmasq has no
-`server=` entries. A repair that stopped before dnsmasq answered keeps the
+`server=` entries. Either way it removes the `6,0.0.0.0` DHCP options that
+`enable` added to the pools listed in `state/dhcp-dns-added`, as `disable`
+does. A repair that stopped before dnsmasq answered keeps the
 snapshot, or a `state/repair.pending` marker when there was none, and running
 `--repair` again retries the restart and the check. With the snapshot, use
 `--repair` and not the commands below: they leave `noresolv=1` in place next to
@@ -184,6 +186,7 @@ explicit `server=` entries, and the snapshot holds the original value. Without
 ```sh
 uci -q delete dhcp.@dnsmasq[0].port
 [ -z "$(uci -q get dhcp.@dnsmasq[0].server)" ] && uci -q delete dhcp.@dnsmasq[0].noresolv
+[ -f /etc/numa/state/dhcp-dns-added ] && while read -r p; do uci -q del_list "dhcp.$p.dhcp_option=6,0.0.0.0"; done < /etc/numa/state/dhcp-dns-added
 uci commit dhcp && /etc/init.d/dnsmasq restart
 dig +short @127.0.0.1 example.com    # must print an address
 ```

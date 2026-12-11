@@ -15,6 +15,7 @@ KEYDIR=/etc/apk/keys
 STATE_DIR=/etc/numa/state
 PKGCACHE=/etc/numa/pkgcache
 PENDING=$STATE_DIR/repair.pending
+ADDED=$STATE_DIR/dhcp-dns-added
 
 log() { logger -t numa-bootstrap "$*" 2>/dev/null || true; echo "bootstrap: $*"; }
 die() { echo "bootstrap: ERROR: $*" >&2; exit 1; }
@@ -67,6 +68,15 @@ repair_dnsmasq() {
             uci -q delete dhcp.@dnsmasq[0].noresolv || true
         fi
     fi
+    # numa-ctl disable removes the option-6 entries enable added. Left behind,
+    # the next enable skips those pools as already having one, or overwrites the
+    # record, and a later disable never removes them.
+    if [ -f "$ADDED" ]; then
+        while IFS= read -r s; do
+            [ -n "$s" ] || continue
+            uci -q del_list "dhcp.$s.dhcp_option=6,0.0.0.0" || true
+        done < "$ADDED"
+    fi
     uci commit dhcp
     /etc/init.d/dnsmasq restart || die "repair: dnsmasq restart failed; run --repair again"
 
@@ -75,7 +85,7 @@ repair_dnsmasq() {
         r=$(dig +short +time=2 +tries=1 -p 53 @127.0.0.1 example.com A 2>/dev/null | head -n1)
         case "$r" in
             ""|*[!0-9.]*) ;;
-            *) rm -f "$STATE_DIR/dnsmasq.orig" "$PENDING"; log "repair: dnsmasq answers on :53"; return 0 ;;
+            *) rm -f "$STATE_DIR/dnsmasq.orig" "$PENDING" "$ADDED"; log "repair: dnsmasq answers on :53"; return 0 ;;
         esac
         i=$((i + 1)); sleep 1
     done
