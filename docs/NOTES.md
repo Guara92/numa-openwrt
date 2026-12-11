@@ -101,9 +101,12 @@ Present: `dig` (BIND 9.20.23, with `+https`, `+tls`, `+tls-ca`), `curl` 8.6.0,
 `sleep 1`, `uci del_list`, and `/var/lock`. `localuse` appears in
 `/etc/init.d/dnsmasq`.
 
-Absent: `od`, `stat`, `xxd`, `base64`. `numa-ctl` orders the package cache with
+Absent: `od`, `stat`, `xxd`, `base64`, `diff`. `sleep` takes whole seconds only
+and `grep` has no `--line-buffered`. `numa-ctl` orders the package cache with
 `ls -t` for that reason, and probes DoH and DoT upstreams with `dig` instead of
-decoding a reply.
+decoding a reply. Without `diff`, `gen-config` skips its diff silently. Compare two
+files with `grep -vxFf a b; grep -vxFf b a`: empty output both ways means they
+are identical (or use `cmp`).
 
 `numa-ctl` assumes the present tools and does not probe for alternatives. A
 missing tool is a loud failure on a device you can log into. Check any new
@@ -378,13 +381,36 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   firewall is the shipped setting. Thread/Matter behaviour, not to be disabled.
 - The API token and the loopback exemption rules are in the README.
 
+## Verified on the device (2026-12-11, `v0.25.2-r2`, firmware 4.11.0)
+
+- Install with `bootstrap.sh`: `apk add` accepted the package against the
+  provisioned key and ran `post-install`. `apk list -I numa` prints
+  `numa-0.25.2-r2 aarch64_cortex-a53 {numa} (MIT) [installed]`; the cache key is its
+  first field. `sysupgrade -l` lists `/etc/numa/*`.
+- `numa-ctl stage --apk` (`apk extract`), the upstream probes through the BusyBox
+  awk parser (a comment after `[upstream]`, single-quoted addresses), `enable`,
+  `disable` and `enable` again. After `disable`, `uci show dhcp` was identical to
+  the copy taken before `enable`: the `guest` pool has no option 6, got `6,0.0.0.0`
+  on `enable` and lost it on `disable`.
+- Fail-open with `kill -STOP $(pidof numa)`: DNS was down from 17:26:21 to 17:29:08
+  (169 s). That is three watchdog misses on the 17:27, 17:28 and 17:29 ticks, 2 s
+  for the probe, then 7 s until dnsmasq took `:53` (presumably the stopped numa held
+  it until procd killed it). A hang that starts just after a tick takes about 4
+  minutes. Afterwards numa was gone and `uci show dhcp` was identical again.
+  `enable` costs about 2 s of DNS and `disable` about 1 s.
+- `upgrade` with the same file exposed the restart race described under "dnsmasq
+  handoff". The fix is in `v0.25.2-r3`; one same-version run of the patched script
+  passed on the router.
+
 ## Open / to verify on device
 
 - `blocked.numa-ctl.internal` sinkhole is pinned to `A -> 0.0.0.0` NOERROR (upstream
   issue #400); the health suite and `smoke.sh` require exactly `0.0.0.0`.
-- Not run on the 4.11.0 device yet: `numa-ctl stage --apk` (`apk extract` output),
-  `apk list -I numa` with numa installed, `enable`, `cutover`, `disable` with a
-  real snapshot.
+- Not run on the 4.11.0 device yet: `cutover` and `cutover --revert` (the `lan` pool
+  was already cut over on 2026-10-05, and a second `cutover lan` would overwrite its
+  saved state), `bootstrap.sh --repair` after a real flash, the `pre-deinstall`
+  hook (`apk del numa`), and an upgrade that changes the version followed by
+  `rollback` to the cached previous package.
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
   list; the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
   the RUNBOOK hard rules); `/etc/init.d/numa` is not asserted as a protected

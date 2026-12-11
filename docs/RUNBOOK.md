@@ -42,7 +42,15 @@ needed. If the new name is missing, add it to that list by hand, then
 `numa-ctl stage --binary /usr/sbin/numa` and `/etc/init.d/numa restart`. Do not
 run `gen-config --apply` on a customised file: it replaces the whole
 `numa.toml` and drops every `[[forwarding]]` rule you added, including GL dynamic
-DNS rules. `gen-config` without `--apply` prints a diff you can copy from.
+DNS rules. `gen-config` without `--apply` writes `numa.toml.new` and prints a diff
+only when the router has `diff`; the Flint 4 does not (BusyBox). Compare by hand,
+then delete the file:
+
+```sh
+grep -vxFf /etc/numa/numa.toml /etc/numa/numa.toml.new     # only in the generated file
+grep -vxFf /etc/numa/numa.toml.new /etc/numa/numa.toml     # only in the live file
+rm /etc/numa/numa.toml.new
+```
 
 `numa-ctl` is the only supported way to enable, disable, upgrade and roll back.
 Nothing starts numa at install time.
@@ -264,12 +272,19 @@ It probes the canary on `127.0.0.1:53`; after 3 consecutive misses it runs
 clears the flag. The watchdog exits quietly when numa is not installed or not
 enabled, and `numa-ctl status` reports duplicate or stale cron entries.
 
+The probe runs once a minute and three misses are needed, so a hung numa takes DNS
+down for about 3 to 4 minutes before dnsmasq is back (169 s measured on the Flint
+4, plus up to a minute if the hang starts just after a tick).
+
 If there is no `state/dnsmasq.orig`, `disable` (and so the watchdog) changes
 nothing, logs that dnsmasq was **not** restored and exits non-zero. The log has
 the commands to run by hand.
 
-Test it without breaking DNS: `kill -STOP $(pidof numa)` and watch the next
-three cron ticks; then `kill -CONT $(pidof numa)`.
+Test it with `kill -STOP $(pidof numa)` and `logread -f -e numa-ctl`. This takes
+DNS down for the whole drill (about 3 minutes), so do it when the LAN can lose
+DNS, and keep an SSH session open by IP. After `watchdog: 3 consecutive failures,
+failing open` and `numa disabled`, numa is gone; `numa-ctl enable` brings it back
+and clears `FAILED_OPEN`.
 
 ## Open decisions
 
