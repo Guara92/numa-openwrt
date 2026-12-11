@@ -423,6 +423,9 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   was already cut over on 2026-10-05, and a second `cutover lan` would overwrite its
   saved state), `bootstrap.sh --repair` after a real flash, and the `pre-deinstall`
   hook (`apk del numa`).
+- Not run on the router: the `numa-ctl upgrade` download path (the latest-release
+  lookup, `--version`, the up-to-date stop). It was run with a stubbed `curl`, and
+  its functions against GitHub from a workstation.
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
   list; the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
   the RUNBOOK hard rules); `/etc/init.d/numa` is not asserted as a protected

@@ -7,7 +7,8 @@ STATE_DIR=/etc/numa/state
 CONFIG=/etc/numa/numa.toml
 PKGCACHE=/etc/numa/pkgcache
 REPO=${NUMA_OPENWRT_REPO:-Guara92/numa-openwrt}
-BASE="https://github.com/$REPO/releases/latest/download"
+RELEASES="https://github.com/$REPO/releases"
+BASE="$RELEASES/latest/download"
 CANARY=canary.numa-ctl.internal
 BLOCKED=blocked.numa-ctl.internal
 CANARY_A=192.0.2.53
@@ -150,6 +151,38 @@ cache_apk() { # cache_apk FILE [NAME]
     fi
     touch "$PKGCACHE/$_ca_name"
     list_apks | sed -n '3,$p' | while read -r f; do rm -f "$f"; done
+}
+
+# A version is <upstream>-r<rev>: the apk version, and the release tag without
+# its v. Anything else is refused, so it can go into a URL and be compared as
+# numbers.
+valid_version() { printf '%s\n' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)*-r[0-9]+$'; }
+
+# Prints lt, eq or gt for A against B: the upstream part field by field as
+# numbers (a missing field is 0), then the revision.
+version_cmp() { # version_cmp A B
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        ia = index(a, "-r"); ib = index(b, "-r")
+        na = split(substr(a, 1, ia - 1), x, /[.]/); nb = split(substr(b, 1, ib - 1), y, /[.]/)
+        ra = substr(a, ia + 2) + 0; rb = substr(b, ib + 2) + 0
+        n = (na > nb) ? na : nb
+        for (i = 1; i <= n; i++) {
+            if (x[i] + 0 < y[i] + 0) { print "lt"; exit }
+            if (x[i] + 0 > y[i] + 0) { print "gt"; exit }
+        }
+        if (ra < rb) { print "lt"; exit }
+        if (ra > rb) { print "gt"; exit }
+        print "eq"
+    }'
+}
+
+# Version of the latest release: /releases/latest redirects to /releases/tag/v<version>.
+latest_version() {
+    _lv_url=$(curl -fsSIL -m 20 -o /dev/null -w '%{url_effective}' "$RELEASES/latest") || return 1
+    _lv=${_lv_url##*/tag/v}
+    [ "$_lv" != "$_lv_url" ] || return 1
+    valid_version "$_lv" || return 1
+    printf '%s' "$_lv"
 }
 
 check_apk_name() { # check_apk_name FILE
@@ -403,23 +436,51 @@ cmd_stage() {
 
 # --- upgrade / rollback ----------------------------------------------------
 
-cmd_upgrade() { # upgrade [--no-backup] [file.apk]
+cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     reexec upgrade "$@"
     lock_wait
-    _nobackup=0
-    if [ "${1:-}" = --no-backup ]; then _nobackup=1; shift; fi
-    _apk=${1:-}
-    if [ -z "$_apk" ]; then
-        _apk=$(list_apks | head -n1)
-        [ -n "$_apk" ] || die "no apk in $PKGCACHE; pass a file: upgrade /tmp/numa-<version>.apk"
+    _nobackup=0; _want=''; _apk=''; _dl=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --no-backup) _nobackup=1 ;;
+            --version)
+                [ -n "${2:-}" ] || die "upgrade: --version needs a value"
+                _want=${2#v}; shift ;;
+            --version=*) _want=${1#--version=}; _want=${_want#v} ;;
+            -*) die "upgrade: unknown option $1" ;;
+            *) [ -z "$_apk" ] || die "upgrade: one file at most"; _apk=$1 ;;
+        esac
+        shift
+    done
+    [ -z "$_want" ] || [ -z "$_apk" ] || die "upgrade: give a file or --version, not both"
+    [ -z "$_want" ] || valid_version "$_want" || die "upgrade: '$_want' is not a version like 0.25.2-r3"
+
+    _ip=$(installed_pkg)
+    _iv=${_ip#numa-}
+
+    # Without a file or a version, install the latest release when it is newer.
+    # A named version is installed as asked, older ones too.
+    _ver=$_want
+    if [ -z "$_apk" ] && [ -z "$_ver" ]; then
+        _ver=$(latest_version) \
+            || die "could not read the latest release of $REPO (no network or DNS?); download numa-<version>.apk on a PC and pass the file"
+        if [ -n "$_iv" ]; then
+            valid_version "$_iv" || die "the installed version '$_iv' cannot be compared; install one with --version"
+            _cmp=$(version_cmp "$_ver" "$_iv")
+            if [ "$_cmp" = eq ]; then
+                log "up to date: numa $_iv is the latest release"
+                return 0
+            fi
+            if [ "$_cmp" = lt ]; then
+                log "numa $_iv is newer than the latest release $_ver; nothing to do (--version installs a specific one)"
+                return 0
+            fi
+        fi
     fi
-    check_apk_name "$_apk"
-    _apk=$(abspath "$_apk")
 
     # A plain `apk add` does not fill the cache, so an installed version can
     # lack a copy. Without one a failed upgrade leaves the bad package in place.
     _back=''
-    _ip=$(installed_pkg)
     if [ -n "$_ip" ]; then
         _back=$PKGCACHE/$_ip.apk
         if ! [ -f "$_back" ]; then
@@ -428,6 +489,19 @@ cmd_upgrade() { # upgrade [--no-backup] [file.apk]
             log "WARN: --no-backup: no cached copy of $_ip; a failed upgrade cannot be rolled back" >&2
         fi
     fi
+
+    # Nothing has changed yet, so a failed download leaves the router as it was.
+    # The file stays in /tmp after a failed upgrade: `upgrade <file>` retries it.
+    if [ -n "$_ver" ]; then
+        _url=$RELEASES/download/v$_ver/numa-$_ver.apk
+        _apk=/tmp/numa-$_ver.apk
+        log "downloading $_url"
+        fetch "$_url" "$_apk" \
+            || die "download failed: $_url (releases before 0.25.2-r2 have no apk)"
+        _dl=$_apk
+    fi
+    check_apk_name "$_apk"
+    _apk=$(abspath "$_apk")
 
     cmd_stage --apk "$_apk" || die "staged binary failed health; aborting upgrade"
     # numa is not restarted yet, so the running daemon is unaffected, but apk can
@@ -441,6 +515,7 @@ cmd_upgrade() { # upgrade [--no-backup] [file.apk]
             _np=$(installed_pkg)
             cache_apk "$_apk" "${_np:+$_np.apk}" \
                 || log "WARN: could not cache $_apk in $PKGCACHE (disk full?); the next upgrade refuses without a cached copy of ${_np:-this version}" >&2
+            [ -z "$_dl" ] || rm -f "$_dl"
             log "upgrade OK: ${_np:-unknown}"
             return 0
         fi
@@ -1070,8 +1145,10 @@ usage() {
 usage: numa-ctl COMMAND [args]
   stage (--apk F|--variant V|--binary F) [--keep]   probe the upstreams, run a candidate on :5399 and health-check
                                 (--variant runs an unsigned binary: test only)
-  upgrade [--no-backup] [file.apk]   stage + apk add + health (default: newest in /etc/numa/pkgcache; rollback on fail;
-                                refuses when the installed version has no cached copy unless --no-backup)
+  upgrade [--no-backup] [--version V | file.apk]   download the latest release if it is newer than the installed
+                                one (else stop), or release V (older too), or install a file; stage + apk add +
+                                health, rollback on fail; refuses when the installed version has no cached copy
+                                unless --no-backup
   rollback                      apk add the newest cached package that is not installed
   enable                        hand :53 to numa, health-check, install watchdog
   disable                       restore dnsmasq from the snapshot and verify it answers on :53

@@ -11,8 +11,8 @@ OpenWrt, other SoCs and other architectures.
 
 numa becomes the primary resolver on `:53`; dnsmasq stays for DHCP and local
 names on `:5354`. Cutover is per DHCP pool, so clients are unaffected until
-they renew. Nothing on the router fetches from the internet by itself: there is
-no apk repository, no index and no self-update.
+they renew. There is no apk repository, no index and no self-update: nothing on
+the router fetches from the internet unless you run `numa-ctl upgrade`.
 
 Build inputs and verified facts are in [docs/NOTES.md](docs/NOTES.md); the
 reasoning behind the shipped choices is in
@@ -91,10 +91,18 @@ numa-ctl enable                         # hand :53 to numa, health-check, watchd
 numa-ctl cutover lan                    # point one pool's DNS at the router
 ```
 
-Upgrade is the same copy followed by `numa-ctl upgrade /tmp/numa-<version>.apk`;
+Upgrade is one command on the router:
+
+```sh
+numa-ctl upgrade                        # download the latest release if it is newer, else stop
+numa-ctl upgrade --version 0.25.2-r2    # that release, older ones too
+numa-ctl upgrade /tmp/numa-<version>.apk   # a file copied over by hand
+```
+
 `numa-ctl rollback` installs the previous cached package. Removal is
 `apk del numa`. The public key is trusted by `bootstrap.sh` copying it to
-`/etc/apk/keys/`; every package is checked against it by `apk` itself.
+`/etc/apk/keys/`; every package is checked against it by `apk` itself, however it
+arrived.
 
 ### Dashboard / API
 
