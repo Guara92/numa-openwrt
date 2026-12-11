@@ -238,6 +238,20 @@ numa-ctl rollback       # apk add the newest cached package that is not installe
 After a second `rollback` you are back on the newer version: the cache is two
 files and the command swaps to the one that is not installed.
 
+Both commands run the `numa-ctl` that is installed now. `v0.25.2-r2` has a restart
+race that can report a healthy numa as dead (H1) and make `upgrade` roll back. To
+leave r2, run the script from the new release once, from `/tmp`. The signed package
+carries it (it is also `pkg/root/usr/sbin/numa-ctl` in the release tag):
+
+```sh
+mkdir /tmp/new && apk extract --destination /tmp/new /tmp/numa-<version>.apk
+sh /tmp/new/usr/sbin/numa-ctl upgrade /tmp/numa-<version>.apk
+```
+
+A rollback to r2 reinstalls the race, so the command that follows it can fail its
+health check with the package installed and numa running: check `numa-ctl status`
+before assuming a failure.
+
 `apk add /tmp/numa-<version>.apk` alone also works and runs none of the checks.
 It does not fill the cache either, so the next `upgrade` refuses until the
 installed version's `.apk` is in `/etc/numa/pkgcache/`.

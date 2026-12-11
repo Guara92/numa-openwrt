@@ -381,7 +381,7 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   firewall is the shipped setting. Thread/Matter behaviour, not to be disabled.
 - The API token and the loopback exemption rules are in the README.
 
-## Verified on the device (2026-12-11, `v0.25.2-r2`, firmware 4.11.0)
+## Verified on the device (2026-12-11, `v0.25.2-r2` and `-r3`, firmware 4.11.0)
 
 - Install with `bootstrap.sh`: `apk add` accepted the package against the
   provisioned key and ran `post-install`. `apk list -I numa` prints
@@ -398,9 +398,20 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   it until procd killed it). A hang that starts just after a tick takes about 4
   minutes. Afterwards numa was gone and `uci show dhcp` was identical again.
   `enable` costs about 2 s of DNS and `disable` about 1 s.
-- `upgrade` with the same file exposed the restart race described under "dnsmasq
-  handoff". The fix is in `v0.25.2-r3`; one same-version run of the patched script
-  passed on the router.
+- Version change: `sh /tmp/numa-ctl.r3 upgrade numa-0.25.2-r3.apk` (r2 to r3) printed
+  `Upgrading`, ran `post-upgrade`, passed health and left both apks in the cache.
+  The installed `/usr/sbin/numa-ctl` was then byte-identical to the one in the
+  `v0.25.2-r3` tag. `numa-ctl rollback` downgraded to r2 (`Downgrading`,
+  `post-upgrade`, health OK, `rollback OK`). Two more same-version `upgrade` runs
+  with the installed r3 script passed. The once-a-second `dig` loop on the PC showed a
+  single failed probe during these runs.
+- The restart race (see "dnsmasq handoff"), counted: with the r2 script 4 of 5
+  restarts failed H1 (a healthy numa reported dead); with the r3 script 5 of 5
+  passed. `upgrade` and `rollback` run the installed script, so moving from r2 to r3
+  needs the script from the tag run once from `/tmp`
+  (`git show v0.25.2-r3:pkg/root/usr/sbin/numa-ctl`), and a rollback to r2 puts the
+  race back: the next `rollback` (r2 to r3) installed r3 and then failed H1 although
+  numa was healthy.
 
 ## Open / to verify on device
 
@@ -408,9 +419,8 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   issue #400); the health suite and `smoke.sh` require exactly `0.0.0.0`.
 - Not run on the 4.11.0 device yet: `cutover` and `cutover --revert` (the `lan` pool
   was already cut over on 2026-10-05, and a second `cutover lan` would overwrite its
-  saved state), `bootstrap.sh --repair` after a real flash, the `pre-deinstall`
-  hook (`apk del numa`), and an upgrade that changes the version followed by
-  `rollback` to the cached previous package.
+  saved state), `bootstrap.sh --repair` after a real flash, and the `pre-deinstall`
+  hook (`apk del numa`).
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
   list; the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
   the RUNBOOK hard rules); `/etc/init.d/numa` is not asserted as a protected
