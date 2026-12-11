@@ -47,21 +47,63 @@ DNS rules. `gen-config` without `--apply` prints a diff you can copy from.
 `numa-ctl` is the only supported way to enable, disable, upgrade and roll back.
 Nothing starts numa at install time.
 
+## Package facts
+
+- The package manager is `apk` 3.0.5 (`apk-mbedtls`). The package arch is the
+  constant `aarch64_cortex-a53`, the string in `/etc/apk/arch`. Do not take it
+  from `apk --print-arch`: that prints `aarch64`, the default compiled into
+  apk-tools, and the solver here rejects it.
+- Packages are signed with one RSA-4096 key. The public half is
+  `keys/numa-openwrt.pem` in this repo and `/etc/apk/keys/numa-openwrt.pem` on
+  the router. `bootstrap.sh` provisions it; by hand:
+
+  ```sh
+  scp -O keys/numa-openwrt.pem root@router:/etc/apk/keys/
+  ```
+
+  Rotating the key means provisioning the new public half by hand, with the
+  router at hand.
+- `apk add /tmp/numa-<version>.apk` verifies the signature against
+  `/etc/apk/keys/` and installs, upgrades or downgrades, with no flags.
+  `apk del numa` removes it. `apk list -I numa` shows what is installed.
+- A removal runs `pre-deinstall`, which runs `numa-ctl disable` and drops the
+  watchdog cron line. apk removes the package even if that script fails, so
+  check `numa-ctl status` before removing, and `dig @127.0.0.1 example.com`
+  after.
+
 ## First install
 
-```sh
-# on a PC: copy the trusted pubkey and bootstrap.sh to the router out-of-band.
-# -O forces the legacy SCP protocol: OpenWrt ships no sftp-server and OpenSSH >= 9
-# defaults scp to SFTP, which fails with "sftp-server: not found".
-scp -O bootstrap.sh pkg/root/etc/numa/keys/numa-openwrt.pub root@router:/tmp/
+On a PC, copy three files out-of-band. `-O` forces the legacy SCP protocol:
+OpenWrt ships no sftp-server and OpenSSH 9 defaults `scp` to SFTP, which fails
+with `sftp-server: not found`.
 
-ssh root@router 'NUMA_OPENWRT_REPO=<owner>/numa-openwrt sh /tmp/bootstrap.sh /tmp/numa-openwrt.pub'
+```sh
+sha256sum -c numa-<version>.apk.sha256
+scp -O bootstrap.sh keys/numa-openwrt.pem numa-<version>.apk root@router:/tmp/
+ssh root@router 'sh /tmp/bootstrap.sh /tmp/numa-openwrt.pem /tmp/numa-<version>.apk'
+```
+
+`bootstrap.sh` copies the key to `/etc/apk/keys/`, runs `apk add`, and caches
+the package in `/etc/numa/pkgcache/`. It starts nothing. It also accepts an
+`http(s)` URL of one release asset instead of a file; that is its only network
+access. Then, on the router:
+
+```sh
 numa-ctl gen-config --apply
-numa-ctl stage --ipk "$(ls -1t /etc/numa/pkgcache/*.ipk | head -1)"
+numa-ctl stage --apk /etc/numa/pkgcache/numa-<version>.apk
 numa-ctl enable
 # test one client: set its DNS to the router, confirm it resolves and is filtered
 numa-ctl cutover lan
 ```
+
+`stage` and `enable` first ask every upstream in `numa.toml` one query over its
+own transport and stop if any is dead. `enable` refuses when
+`dhcp.@dnsmasq[0].noresolv=1` is set and dnsmasq has no `server=` entries:
+that is a leftover of a failed handoff, and it would be snapshotted as the
+original. `noresolv=1` next to `server=` entries is a normal setting and passes.
+Only UCI `dhcp.@dnsmasq[0].server` entries count: `server=` lines in
+`/etc/dnsmasq.conf` or a conf-dir file do not, so move those to UCI
+(`uci add_list dhcp.@dnsmasq[0].server=ADDR`) before `enable`.
 
 ## Hard rules
 
@@ -79,87 +121,155 @@ numa-ctl cutover lan
   clients. Reachability is contained by the firewall instead: the `wan` zone
   must keep `input='DROP'` and **nothing may forward or expose `:53`**
   (`[dot]`/`[proxy]` stay disabled). Do not reintroduce a prefix list.
+- GL's DNS layer is armed but empty. `table inet dns_table` hooks `br-lan` and
+  `br-iot` :53 into `dns_dispatcher`, which jumps to four chains
+  (`aw_redirect`, `adg_redirect`, `policy_redirect`, `dns_redirect`). A GL UI
+  toggle can fill them and redirect client DNS around numa and dnsmasq.
+  `numa-ctl status` prints the chains and warns when one has a rule; check it
+  after every firmware upgrade and every visit to the GL DNS pages. Undo the
+  toggle in the GL UI. Do not edit the nft rules by hand.
 
 ## Firmware upgrade
 
-`keep.d` preserves `/etc/numa/` only. A settings-keeping flash removes
-`/usr/sbin/numa`, `/usr/sbin/numa-ctl` and `/etc/init.d/numa`; `numa.toml`, the
-keys and `pkgcache/` survive, so no `gen-config` is needed after the reinstall.
+`/etc/numa/` survives a settings-keeping flash only because the package ships
+`/lib/upgrade/keep.d/numa`. sysupgrade builds its backup list on the **old**
+system, so the file must be installed when you flash; the new firmware does not
+keep `/etc/numa` on its own. The 4.11.0 flash kept it only because the old
+package still shipped that file when the list was built. The file then went away
+with the package, so the next flash would have dropped `/etc/numa`.
 
-1. `numa-ctl disable` **before** flashing (restores dnsmasq on `:53`).
-2. Flash.
-3. Restore the package from the kept cache:
+Before flashing:
 
-   ```sh
-   ls -l /etc/numa/pkgcache/
-   opkg install /etc/numa/pkgcache/numa_*.ipk
-   ```
+1. `sysupgrade -l | grep '^/etc/numa'` must print lines. If it prints nothing
+   while the package is installed, stop: the keep list is not in effect.
+2. `ls /etc/numa/pkgcache/` must show the current `.apk`; keep a copy on the PC.
+3. `numa-ctl disable` (restores dnsmasq on `:53` and checks that it answers).
 
-   If `pkgcache/` is empty (the bootstrap that installed it predates the cache
-   copy, or the flash dropped the overlay), download `numa_*.ipk` on a PC,
-   `scp -O` it to `/tmp`, then `opkg install /tmp/numa_*.ipk`.
-4. `numa-ctl enable`.
+The flash removes `/usr/sbin/numa`, `/usr/sbin/numa-ctl` and `/etc/init.d/numa`
+with the package; `numa.toml`, `state/` and `pkgcache/` stay. `/tmp` is empty
+after the reboot, so copy the installer and the key again from the PC, then
+install from the cache:
 
-Do **not** reach for `bootstrap.sh` as the first fallback: with dnsmasq left on
-`:5354` the router has no resolver on `:53`, and the fetch dies with the
-misleading `Failed to send request: Operation not permitted`
-(`strerror(UCLIENT_ERROR_CONNECT)`, i.e. *cannot connect* — DNS or route, not a
-permission error). Restore `:53` first:
-`uci -q delete dhcp.@dnsmasq[0].port && uci commit dhcp && /etc/init.d/dnsmasq restart`.
+```sh
+scp -O bootstrap.sh keys/numa-openwrt.pem root@router:/tmp/
+ssh root@router 'ls /etc/numa/pkgcache/ /etc/apk/keys/'
+ssh root@router 'sh /tmp/bootstrap.sh /tmp/numa-openwrt.pem /etc/numa/pkgcache/numa-<version>.apk'
+ssh root@router 'numa-ctl enable'
+```
+
+If `/etc/apk/keys/numa-openwrt.pem` survived, pass that path and skip copying the
+key. If the cache is empty, also `scp -O numa-<version>.apk` to `/tmp/` and pass
+that path. A re-installed package keeps your `numa.toml`, and `bootstrap.sh`
+does not print the `gen-config --apply` step then: it would overwrite the file.
+
+If the flash ran **without** `numa-ctl disable`, dnsmasq is still on `:5354`
+with numa gone, and the router has no resolver on `:53`: nothing that needs a
+name will work, including a URL fetch. Use `--repair`, which puts dnsmasq back on
+`:53` first and checks that it answers, then installs. Copy the three files as
+in "First install" (`bootstrap.sh`, the key and the package), then:
+
+```sh
+sh /tmp/bootstrap.sh --repair /tmp/numa-openwrt.pem /tmp/numa-<version>.apk
+```
+
+With `state/dnsmasq.orig` present it restores exactly what the snapshot holds.
+Without it, it deletes `port`, and deletes `noresolv` only when dnsmasq has no
+`server=` entries. Either way it removes the `6,0.0.0.0` DHCP options that
+`enable` added to the pools listed in `state/dhcp-dns-added`, as `disable`
+does. A repair that stopped before dnsmasq answered keeps the
+snapshot, or a `state/repair.pending` marker when there was none, and running
+`--repair` again retries the restart and the check. With the snapshot, use
+`--repair` and not the commands below: they leave `noresolv=1` in place next to
+explicit `server=` entries, and the snapshot holds the original value. Without
+`state/dnsmasq.orig`, the same fix by hand is:
+
+```sh
+uci -q delete dhcp.@dnsmasq[0].port
+[ -z "$(uci -q get dhcp.@dnsmasq[0].server)" ] && uci -q delete dhcp.@dnsmasq[0].noresolv
+[ -f /etc/numa/state/dhcp-dns-added ] && while read -r p; do uci -q del_list "dhcp.$p.dhcp_option=6,0.0.0.0"; done < /etc/numa/state/dhcp-dns-added
+uci commit dhcp && /etc/init.d/dnsmasq restart
+dig +short @127.0.0.1 example.com    # must print an address
+```
+
+Afterwards:
+
+- Reapply the `gl_tailscale` patch (docs/NOTES.md, "LAN and tailnet share one
+  namespace"): the new firmware restores the stock script and the tailnet
+  suffix returns. `numa-ctl status` warns when `dnsmasq domain` is the tailnet
+  suffix.
+- Check the `dns_dispatcher` chains in `numa-ctl status`.
 
 ## Upgrade and rollback (no firmware change)
 
-```sh
-numa-ctl upgrade        # fetch + stage on :5399 + install + health, auto-rollback on failure
-numa-ctl rollback       # install the previous cached ipk
-```
-
-Release downloads prefer `curl -fsSL` and fall back to `uclient-fetch`. Some
-OpenWrt builds cannot fetch from `github.com` with `uclient-fetch`: it connects
-and reaches TLS, but the request never goes out once SNI is set, while `curl` to
-the same address succeeds.
-
-If the router can reach GitHub with neither tool, download on a PC and copy the
-files over. **On the PC:**
+Download `numa-<version>.apk` and its `.sha256` on a PC, check it, copy it over
+and run:
 
 ```sh
-B=https://github.com/Guara92/numa-openwrt/releases/latest/download
-mkdir -p numa-update && cd numa-update
-curl -fsSLO "$B/manifest.json"
-curl -fsSLO "$B/manifest.json.sig"
-IPK=$(sed -n 's/.*"name":"\([^"]*\.ipk\)".*/\1/p' manifest.json)
-curl -fsSL -o "$IPK" "$B/$IPK"
-scp -O manifest.json manifest.json.sig "$IPK" root@router:/tmp/
+sha256sum -c numa-<version>.apk.sha256
+scp -O numa-<version>.apk root@router:/tmp/
+ssh root@router 'numa-ctl upgrade /tmp/numa-<version>.apk'
 ```
 
-**On the router**, verify both, then install. Each step stops the flow, so a
-tampered or truncated file cannot reach `opkg install`:
+`upgrade` probes the upstreams, stages the new binary on `:5399` from the
+package, runs `apk add`, restarts numa and runs the health suite. On a failure
+it reinstalls the cached copy of the version it replaced, and exits non-zero. On
+success it caches the new file under the installed package's name
+(`numa-<version>.apk`), whatever the file was called; the cache keeps the two
+newest. `upgrade` with no file installs the newest cached one.
+
+`upgrade` refuses to start when the installed version has no copy in the cache,
+because a failed upgrade could not be rolled back. Copy that version's signed
+`.apk` to `/etc/numa/pkgcache/numa-<installed-version>.apk` and run it again.
+`numa-ctl upgrade --no-backup FILE` skips the check and accepts that a failure
+leaves the new package installed.
 
 ```sh
-set -e
-cd /tmp
-usign -V -m manifest.json -s manifest.json.sig -p /etc/numa/keys/numa-openwrt.pub \
-    || { echo "signature INVALID, refusing to install" >&2; exit 1; }
-IPK=$(jsonfilter -i manifest.json -e '$.ipk.name')
-want=$(jsonfilter -i manifest.json -e '$.ipk.sha256')
-got=$(sha256sum "$IPK" | cut -d' ' -f1)
-[ "$got" = "$want" ] || { echo "sha256 mismatch, refusing to install" >&2; exit 1; }
-opkg install "$IPK"
-/etc/init.d/numa restart
+numa-ctl rollback       # apk add the newest cached package that is not installed
 ```
 
+After a second `rollback` you are back on the newer version: the cache is two
+files and the command swaps to the one that is not installed.
+
+`apk add /tmp/numa-<version>.apk` alone also works and runs none of the checks.
+It does not fill the cache either, so the next `upgrade` refuses until the
+installed version's `.apk` is in `/etc/numa/pkgcache/`.
 `stage` runs the candidate on `:5399` with a copy of the live state, so a bad
 binary never touches `:53`.
 
+The files the package installs under `/etc/numa/` (`allow.txt`,
+`canary-block.txt`, `numa.toml.example`) are config files. If you edited one, an
+upgrade or a rollback leaves your version in place and writes the packaged one
+beside it as `<file>.apk-new`; an edited `/usr/sbin/numa-ctl` is replaced. After a rollback an
+old binary can therefore run against a newer config. Compare by hand:
+
+```sh
+find /etc -name '*.apk-new'
+diff -u /etc/numa/allow.txt /etc/numa/allow.txt.apk-new
+```
+
+Upgrades are manual and nothing reports a stale package. `numa-ctl status`
+prints the installed `package:` line; compare it with the latest release.
+
 ## Watchdog
 
-`enable` installs `* * * * * /usr/sbin/numa-ctl watchdog`. It probes the canary
-on `127.0.0.1:53`; after 3 consecutive misses it runs `disable`, leaves
-`/etc/numa/state/FAILED_OPEN`, and logs `daemon.crit`. This is **fail-open**: the
-router falls back to dnsmasq rather than losing DNS. `enable` clears the flag.
+`enable` installs one cron line, replacing any earlier one:
 
-Test it without breaking DNS: `kill -STOP $(pgrep -x numa)` and watch the next
-three cron ticks; then `kill -CONT`.
+```text
+* * * * * [ -x /usr/sbin/numa-ctl ] && /usr/sbin/numa-ctl watchdog
+```
+
+It probes the canary on `127.0.0.1:53`; after 3 consecutive misses it runs
+`disable`, leaves `/etc/numa/state/FAILED_OPEN`, and logs `daemon.crit`. This is
+**fail-open**: the router falls back to dnsmasq rather than losing DNS. `enable`
+clears the flag. The watchdog exits quietly when numa is not installed or not
+enabled, and `numa-ctl status` reports duplicate or stale cron entries.
+
+If there is no `state/dnsmasq.orig`, `disable` (and so the watchdog) changes
+nothing, logs that dnsmasq was **not** restored and exits non-zero. The log has
+the commands to run by hand.
+
+Test it without breaking DNS: `kill -STOP $(pidof numa)` and watch the next
+three cron ticks; then `kill -CONT $(pidof numa)`.
 
 ## Open decisions
 

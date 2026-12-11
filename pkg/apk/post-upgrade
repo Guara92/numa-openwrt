@@ -1,0 +1,7 @@
+#!/bin/sh
+# apk runs this instead of post-install when numa is already installed. The
+# pre-deinstall hook does not run on an upgrade, so nothing restores dnsmasq
+# to :53 here and the service keeps serving across the file swap.
+chmod 700 /etc/numa/state 2>/dev/null || true
+
+exit 0

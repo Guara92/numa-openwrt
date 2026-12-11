@@ -6,16 +6,15 @@ set -eu
 STATE_DIR=/etc/numa/state
 CONFIG=/etc/numa/numa.toml
 PKGCACHE=/etc/numa/pkgcache
-PUBKEY=/etc/numa/keys/numa-openwrt.pub
 REPO=${NUMA_OPENWRT_REPO:-Guara92/numa-openwrt}
 BASE="https://github.com/$REPO/releases/latest/download"
 CANARY=canary.numa-ctl.internal
 BLOCKED=blocked.numa-ctl.internal
 CANARY_A=192.0.2.53
+CRON_TAG='numa-ctl watchdog'
 
 log()  { logger -t numa-ctl "$*" 2>/dev/null || true; echo "numa-ctl: $*"; }
 die()  { log "ERROR: $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || die "missing '$1': $2"; }
 
 is_ipv4() {
     case "$1" in ""|*[!0-9.]*) return 1 ;; esac
@@ -30,23 +29,11 @@ is_ipv4() {
     return 0
 }
 
-numa_pid() {
-    _p=$(pidof numa 2>/dev/null || true)
-    [ -n "$_p" ] || _p=$(pgrep -x numa 2>/dev/null || true)
-    printf '%s' "$_p" | cut -d' ' -f1
-}
+numa_pid() { pidof numa 2>/dev/null | cut -d' ' -f1; }
 
 LOCKFILE=/var/lock/numa-ctl.lock
-lock_nowait() {
-    command -v flock >/dev/null 2>&1 || return 0
-    exec 9>"$LOCKFILE" 2>/dev/null || return 0
-    flock -n 9
-}
-lock_wait() {
-    command -v flock >/dev/null 2>&1 || return 0
-    exec 9>"$LOCKFILE" 2>/dev/null || return 0
-    flock 9
-}
+lock_nowait() { exec 9>"$LOCKFILE"; flock -n 9; }
+lock_wait()   { exec 9>"$LOCKFILE"; flock 9; }
 
 # --- small helpers ---------------------------------------------------------
 
@@ -58,37 +45,21 @@ cfg_get() {
 lan_v4() { cfg_get api_bind_addr; }
 api_port() { cfg_get api_port; }
 
-# uclient-fetch cannot reach github.com on some OpenWrt builds: it connects
-# (an IP literal reaches the TLS layer) but never sends the request once SNI is
-# involved, while curl to the same IP succeeds. curl is the reliable transport
-# for release downloads; uclient-fetch stays as the fallback so a minimal image
-# still works for hosts it can reach.
-fetch() {
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -m 300 -o "$2" "$1" && return 0
-        # Fall through: a curl build without TLS or a transient failure should
-        # not be worse than the old behaviour. Drop the partial body first so a
-        # caller that ignores the status cannot read a truncated file.
-        rm -f "$2"
-    fi
-    need uclient-fetch "opkg install uclient-fetch"
-    uclient-fetch -q -O "$2" "$1" || { rm -f "$2"; return 1; }
+abspath() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s/%s' "$PWD" "$1" ;;
+    esac
 }
 
-# Local plain-HTTP GET to stdout. Same transport preference as fetch(): curl
-# first because uclient-fetch has proven unreliable on at least one build, with
-# uclient-fetch as the fallback for images without curl. Each attempt is
-# buffered and its body emitted only when that attempt succeeded, so a partial
-# response from a failed request can never be mistaken for a reply.
+fetch() { # fetch URL DEST
+    curl -fsSL -m 300 -o "$2" "$1" || { rm -f "$2"; return 1; }
+}
+
+# Buffered so a request that dies mid-body cannot leave a partial reply on stdout.
 http_get() {
-    _hg_url=$1
-    if command -v curl >/dev/null 2>&1; then
-        _hg_out=$(curl -fsS -m 10 "$_hg_url" 2>/dev/null) && { printf '%s' "$_hg_out"; return 0; }
-    fi
-    if command -v uclient-fetch >/dev/null 2>&1; then
-        _hg_out=$(uclient-fetch -q -O - "$_hg_url" 2>/dev/null) && { printf '%s' "$_hg_out"; return 0; }
-    fi
-    return 1
+    _hg_out=$(curl -fsS -m 10 "$1" 2>/dev/null) || return 1
+    printf '%s' "$_hg_out"
 }
 
 # procd starts and restarts asynchronously: health() would otherwise read an
@@ -98,9 +69,7 @@ http_get() {
 wait_pid() { # wait_pid [old-pid] [tries]
     _i=0
     while [ "$_i" -lt "${2:-20}" ]; do
-        _l=$(pidof numa 2>/dev/null || true)
-        [ -n "$_l" ] || _l=$(pgrep -x numa 2>/dev/null || true)
-        for _p in $_l; do
+        for _p in $(pidof numa 2>/dev/null || true); do
             if [ "$_p" != "${1:-}" ] && kill -0 "$_p" 2>/dev/null; then
                 printf '%s' "$_p"
                 return 0
@@ -122,20 +91,17 @@ restart_numa() {
 
 probe() { # probe ADDR PORT NAME TYPE [tcp]
     _addr=$1; _port=$2; _name=$3; _type=$4; _proto=${5:-}
-    if command -v dig >/dev/null 2>&1; then
-        if [ "$_proto" = tcp ]; then
-            dig +short +tcp +time=2 +tries=1 -p "$_port" "@$_addr" "$_name" "$_type" 2>/dev/null | head -n1
-        else
-            dig +short +time=2 +tries=1 -p "$_port" "@$_addr" "$_name" "$_type" 2>/dev/null | head -n1
-        fi
-        return 0
+    if [ "$_proto" = tcp ]; then
+        dig +short +tcp +time=2 +tries=1 -p "$_port" "@$_addr" "$_name" "$_type" 2>/dev/null | head -n1
+    else
+        dig +short +time=2 +tries=1 -p "$_port" "@$_addr" "$_name" "$_type" 2>/dev/null | head -n1
     fi
-    if nslookup -port="$_port" "$_name" "$_addr" >/dev/null 2>&1; then
-        nslookup -port="$_port" "$_name" "$_addr" 2>/dev/null \
-            | sed -n 's/^Address[^:]*: *//p' | grep -v "[:.]$_port\$" | head -n1
-        return 0
-    fi
-    die "no dig/nslookup: opkg install bind-dig"
+}
+
+# True when anything replies on ADDR:PORT, whatever the rcode. dig exits 0 for
+# any received reply, including REFUSED and NXDOMAIN.
+answers() { # answers ADDR PORT
+    dig +time=2 +tries=1 -p "$2" "@$1" "$CANARY" A >/dev/null 2>&1
 }
 
 reexec() {
@@ -146,59 +112,45 @@ reexec() {
     esac
 }
 
-# --- release fetch / verify ------------------------------------------------
-
-verify_manifest() { # verify_manifest <base-url> <workdir> -> prints version
-    _base=$1; _w=$2
-    need usign "opkg install usign"
-    [ -f "$PUBKEY" ] || die "missing public key $PUBKEY"
-    fetch "$_base/manifest.json" "$_w/manifest.json"
-    fetch "$_base/manifest.json.sig" "$_w/manifest.json.sig"
-    usign -V -m "$_w/manifest.json" -s "$_w/manifest.json.sig" -p "$PUBKEY" \
-        >/dev/null 2>&1 || die "manifest signature verification failed"
-    need jsonfilter "opkg install jsonfilter"
-    jsonfilter -i "$_w/manifest.json" -e '$.version'
-}
+# --- package cache ---------------------------------------------------------
 
 installed_version() {
     [ -x /usr/sbin/numa ] || { echo none; return; }
     /usr/sbin/numa --version 2>&1 | awk '{print $2}'
 }
 
-cmd_check() {
-    _w=$(mktemp -d)
-    _ver=$(verify_manifest "$BASE" "$_w")
-    log "available=$_ver installed=$(installed_version)"
-    rm -rf "$_w"
+# "numa-<version>", the first field of `apk list -I`; the cached file is that
+# name plus .apk.
+installed_pkg() { apk list -I numa 2>/dev/null | awk 'NR == 1 { print $1 }'; }
+
+list_apks() { # newest first
+    ls -t "$PKGCACHE"/numa-*.apk 2>/dev/null || true
 }
 
-cmd_fetch() { # fetch [ver]
+# Copy beside the cache and rename in: a failed copy must not destroy the
+# cached file that offline rollback depends on. Keeps the two newest. NAME is
+# the installed package identity (numa-<version>.apk): upgrade looks the backup
+# up by it, so a renamed file would otherwise never be found.
+cache_apk() { # cache_apk FILE [NAME]
+    _ca_name=${2:-${1##*/}}
     mkdir -p "$PKGCACHE"
-    _w=$(mktemp -d)
-    _want=${1:-}
-    if [ -n "$_want" ]; then
-        case "$_want" in *-*) ;; *) die "invalid version '$_want' (expected <semver>-<rev>)";; esac
-        _base="https://github.com/$REPO/releases/download/v${_want%-*}-r${_want##*-}"
-    else
-        _base=$BASE
+    if ! [ "$1" -ef "$PKGCACHE/$_ca_name" ]; then
+        # A full overlay leaves a partial .tmp that no listing or prune sees.
+        if ! { cp "$1" "$PKGCACHE/.$_ca_name.tmp" && mv -f "$PKGCACHE/.$_ca_name.tmp" "$PKGCACHE/$_ca_name"; }; then
+            rm -f "$PKGCACHE/.$_ca_name.tmp"
+            return 1
+        fi
     fi
-    _ver=$(verify_manifest "$_base" "$_w")
-    if [ -n "$_want" ] && [ "$_ver" != "$_want" ]; then
-        die "release for $_want reports version $_ver"
-    fi
-    _ipk="numa_${_ver}_aarch64_cortex-a53.ipk"
-    _sha=$(jsonfilter -i "$_w/manifest.json" -e '$.ipk.sha256')
-    # Download beside the cache and move it in only after the checksum matches.
-    # Writing straight at the final name would destroy a previously cached copy
-    # of the same version on a failed download, losing the package that offline
-    # rollback and firmware recovery depend on.
-    fetch "$_base/$_ipk" "$_w/$_ipk" || die "download failed: $_base/$_ipk"
-    _got=$(sha256sum "$_w/$_ipk" | cut -d' ' -f1)
-    [ "$_got" = "$_sha" ] || die "ipk sha256 mismatch: got $_got want $_sha"
-    mv -f "$_w/$_ipk" "$PKGCACHE/$_ipk"
-    list_ipks | sed -n '3,$p' | while read -r f; do rm -f "$f" "$f.sha256"; done
-    log "fetched $PKGCACHE/$_ipk"
-    rm -rf "$_w"
+    touch "$PKGCACHE/$_ca_name"
+    list_apks | sed -n '3,$p' | while read -r f; do rm -f "$f"; done
+}
+
+check_apk_name() { # check_apk_name FILE
+    [ -f "$1" ] || die "no such file: $1"
+    case ${1##*/} in
+        numa-*.apk) ;;
+        *) die "expected numa-<version>.apk, got ${1##*/}" ;;
+    esac
 }
 
 # --- health suite ----------------------------------------------------------
@@ -272,13 +224,112 @@ ula_addr() {
     done
 }
 
+# --- upstream pre-flight ---------------------------------------------------
+
+# Quoted strings of [upstream] address/fallback, one per line. Single-line or
+# multi-line arrays, or a bare string; `#` inside quotes is part of the value
+# (tls://ip#host). Double and single quotes both delimit a string, and a comment
+# may follow the table header, as TOML allows.
+cfg_upstreams() {
+    awk '
+        /^[[:space:]]*\[/ && !col { sec = $0; sub(/[[:space:]]*#.*/, "", sec); gsub(/[[:space:]]/, "", sec) }
+        sec == "[upstream]" {
+            line = $0
+            if (!col) {
+                if (line !~ /^[[:space:]]*(address|fallback)[[:space:]]*=/) next
+                sub(/^[^=]*=/, "", line); col = 1; started = 0
+            }
+            q = ""; cur = ""
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (q != "") { if (c == q) { q = ""; print cur; cur = "" } else cur = cur c; continue }
+                if (c == "\"" || c == "\047") { q = c; continue }
+                if (c == "#") break
+                if (c == "[") started = 1
+                if (c == "]" && started) { col = 0; break }
+            }
+            if (col && !started) col = 0
+        }
+    ' "$CONFIG"
+}
+
+# Sets _sh_host and _sh_port; port defaults to $2 (53 when omitted).
+split_hostport() { # split_hostport HOST[:PORT] [default-port]
+    _sh_def=${2:-53}
+    case "$1" in
+        \[*\]:*) _sh_host=${1#\[}; _sh_host=${_sh_host%%\]*}; _sh_port=${1##*\]:} ;;
+        \[*\]) _sh_host=${1#\[}; _sh_host=${_sh_host%\]}; _sh_port=$_sh_def ;;
+        *:*:*) _sh_host=$1; _sh_port=$_sh_def ;;
+        *:*) _sh_host=${1%:*}; _sh_port=${1##*:} ;;
+        *) _sh_host=$1; _sh_port=$_sh_def ;;
+    esac
+}
+
+# One example.com A query over the upstream's own transport. +tls-ca makes dig
+# validate the server certificate against the system store, as numa does.
+probe_upstream_once() { # probe_upstream_once ENTRY
+    case "$1" in
+        https://*)
+            _pu_rest=${1#https://}
+            _pu_path=/${_pu_rest#*/}
+            [ "$_pu_path" != "/$_pu_rest" ] || _pu_path=/dns-query
+            split_hostport "${_pu_rest%%/*}" 443
+            _r=$(dig +short +time=3 +tries=1 +tls-ca "+https=$_pu_path" -p "$_sh_port" "@$_sh_host" example.com A 2>/dev/null | head -n1)
+            ;;
+        tls://*)
+            _pu_rest=${1#tls://}
+            _pu_name=''
+            case "$_pu_rest" in *"#"*) _pu_name=${_pu_rest#*#}; _pu_rest=${_pu_rest%%#*} ;; esac
+            split_hostport "$_pu_rest" 853
+            _r=$(dig +short +time=3 +tries=1 +tls-ca ${_pu_name:+"+tls-hostname=$_pu_name"} +tls -p "$_sh_port" "@$_sh_host" example.com A 2>/dev/null | head -n1)
+            ;;
+        tcp://*)
+            split_hostport "${1#tcp://}"
+            _r=$(probe "$_sh_host" "$_sh_port" example.com A tcp)
+            ;;
+        *)
+            split_hostport "$1"
+            _r=$(probe "$_sh_host" "$_sh_port" example.com A)
+            ;;
+    esac
+    is_ipv4 "$_r"
+}
+
+probe_upstream() { # probe_upstream ENTRY; one retry
+    probe_upstream_once "$1" || probe_upstream_once "$1"
+}
+
+# Every configured upstream is asked over its own transport, with one retry. The health suite only proves that some upstream answered,
+# so a dead primary behind a working fallback passes it unnoticed.
+probe_upstreams() {
+    _pu_list=$(cfg_upstreams)
+    if [ -z "$_pu_list" ]; then
+        if grep -q '^[[:space:]]*\[upstream\]' "$CONFIG" 2>/dev/null; then
+            log "WARN: [upstream] is present but no address or fallback could be read; nothing probed" >&2
+        else
+            log "no [upstream] address configured; nothing to probe"
+        fi
+        return 0
+    fi
+    _pu_bad=0
+    for _u in $_pu_list; do
+        if probe_upstream "$_u"; then
+            log "upstream OK: $_u"
+        else
+            log "upstream DEAD: $_u" >&2
+            _pu_bad=1
+        fi
+    done
+    [ "$_pu_bad" = 0 ]
+}
+
 # --- stage -----------------------------------------------------------------
 
 cmd_stage() {
-    _ipk='' _variant='' _keep=0 _binary=''
+    _apk='' _variant='' _keep=0 _binary=''
     while [ $# -gt 0 ]; do
         case "$1" in
-            --ipk) _ipk=$2; shift ;;
+            --apk) _apk=$2; shift ;;
             --variant) _variant=$2; shift ;;
             --binary) _binary=$2; shift ;;
             --keep) _keep=1 ;;
@@ -288,6 +339,8 @@ cmd_stage() {
     done
 
     [ -f "$CONFIG" ] || die "missing $CONFIG (run gen-config)"
+    probe_upstreams || die "an upstream does not answer; fix [upstream] in $CONFIG"
+
     _stage=/tmp/numa-stage
     rm -rf "$_stage"; mkdir -p "$_stage/state"
     cp -a "$STATE_DIR/." "$_stage/state/" 2>/dev/null || true
@@ -296,18 +349,26 @@ cmd_stage() {
         [ -x "$_binary" ] || die "binary $_binary not executable"
         cp "$_binary" "$_stage/numa"
     elif [ -n "$_variant" ]; then
-        _w=$(mktemp -d)
-        _mf=$(verify_manifest_json "$BASE" "$_w")
-        _sha=$(jsonfilter -i "$_mf" -e "@.binaries[@.variant='$_variant'].sha256" 2>/dev/null || true)
-        fetch "$BASE/numa-$_variant" "$_stage/numa"
-        [ -n "$_sha" ] && [ "$(sha256sum "$_stage/numa" | cut -d' ' -f1)" = "$_sha" ] \
-            || die "variant $_variant sha256 mismatch"
-        rm -rf "$_w"
-    elif [ -n "$_ipk" ]; then
-        tar -xzOf "$_ipk" ./data.tar.gz | tar -xzO ./usr/sbin/numa > "$_stage/numa" \
-            || die "could not extract binary from $_ipk (member names?)"
+        case "$_variant" in ""|*[!a-z0-9-]*) die "invalid variant '$_variant'" ;; esac
+        log "WARN: --variant runs a binary that is not signed; its .sha256 comes from the same release. Test use only." >&2
+        fetch "$BASE/numa-$_variant" "$_stage/numa" || die "download failed: $BASE/numa-$_variant"
+        fetch "$BASE/numa-$_variant.sha256" "$_stage/numa.sha256" || die "download failed: $BASE/numa-$_variant.sha256"
+        # Same release as the binary: catches a damaged download, not a bad release.
+        _want=$(cut -d' ' -f1 "$_stage/numa.sha256")
+        _got=$(sha256sum "$_stage/numa" | cut -d' ' -f1)
+        [ -n "$_want" ] && [ "$_got" = "$_want" ] || die "variant $_variant sha256 mismatch: got $_got want ${_want:-none}"
+    elif [ -n "$_apk" ]; then
+        check_apk_name "$_apk"
+        # apk extract needs an existing destination. The package is not
+        # unpacked with tar: it is ADB, not an archive.
+        mkdir "$_stage/pkg"
+        apk extract --destination "$_stage/pkg" "$(abspath "$_apk")" \
+            || die "could not extract $_apk (untrusted key or damaged file)"
+        [ -f "$_stage/pkg/usr/sbin/numa" ] || die "no usr/sbin/numa in $_apk"
+        mv "$_stage/pkg/usr/sbin/numa" "$_stage/numa"
+        rm -rf "$_stage/pkg"
     else
-        die "stage needs --ipk, --variant or --binary"
+        die "stage needs --apk, --variant or --binary"
     fi
     chmod 0755 "$_stage/numa"
 
@@ -316,7 +377,8 @@ cmd_stage() {
         -e "s#^\([[:space:]]*data_dir[[:space:]]*=\).*#\1 \"$_stage/state\"#" \
         "$CONFIG" > "$_stage/numa.toml"
 
-    HOME=/root "$_stage/numa" run "$_stage/numa.toml" >"$_stage/log" 2>&1 &
+    # fd 9 is the lock: a --keep daemon must not inherit it.
+    HOME=/root "$_stage/numa" run "$_stage/numa.toml" >"$_stage/log" 2>&1 9>&- &
     _pid=$!
     sleep 3
     if ! health "$_pid" "$(lan_v4)" "$(ula_addr)" 5399 5381; then
@@ -332,59 +394,76 @@ cmd_stage() {
     fi
 }
 
-verify_manifest_json() { # verify_manifest_json <base-url> <workdir> -> path
-    _base=$1; _w=$2
-    verify_manifest "$_base" "$_w" >/dev/null
-    echo "$_w/manifest.json"
-}
-
 # --- upgrade / rollback ----------------------------------------------------
 
-list_ipks() { # newest first
-    find "$PKGCACHE" -maxdepth 1 -name 'numa_*.ipk' 2>/dev/null | while read -r f; do
-        printf '%s %s\n' "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$f"
-    done | sort -rn | cut -d' ' -f2-
-}
-
-cmd_upgrade() {
+cmd_upgrade() { # upgrade [--no-backup] [file.apk]
     reexec upgrade "$@"
     lock_wait
-    _ver=${1:-}
-    cmd_fetch ${_ver:+"$_ver"}
-    _ipk=$(list_ipks | head -n1)
-    [ -n "$_ipk" ] || die "no cached ipk"
-    _prev=$(list_ipks | sed -n '2p')
+    _nobackup=0
+    if [ "${1:-}" = --no-backup ]; then _nobackup=1; shift; fi
+    _apk=${1:-}
+    if [ -z "$_apk" ]; then
+        _apk=$(list_apks | head -n1)
+        [ -n "$_apk" ] || die "no apk in $PKGCACHE; pass a file: upgrade /tmp/numa-<version>.apk"
+    fi
+    check_apk_name "$_apk"
+    _apk=$(abspath "$_apk")
 
-    cmd_stage --ipk "$_ipk" || die "staged binary failed health; aborting upgrade"
-    opkg install "$_ipk" || die "opkg install failed"
+    # A plain `apk add` does not fill the cache, so an installed version can
+    # lack a copy. Without one a failed upgrade leaves the bad package in place.
+    _back=''
+    _ip=$(installed_pkg)
+    if [ -n "$_ip" ]; then
+        _back=$PKGCACHE/$_ip.apk
+        if ! [ -f "$_back" ]; then
+            [ "$_nobackup" = 1 ] \
+                || die "no cached copy of the installed $_ip; a failed upgrade could not be rolled back. Copy its signed apk to $_back, or pass --no-backup"
+            log "WARN: --no-backup: no cached copy of $_ip; a failed upgrade cannot be rolled back" >&2
+        fi
+    fi
+
+    cmd_stage --apk "$_apk" || die "staged binary failed health; aborting upgrade"
+    # numa is not restarted yet, so the running daemon is unaffected, but apk can
+    # fail after it replaced files.
+    apk add "$_apk" || die "apk add failed; the package state is unverified (apk list -I numa), numa still runs the old binary"
     # A daemon that never appears is a failed upgrade, not a reason to stop:
     # the new package is already installed and must be rolled back like any
     # other health failure, or the router is left without a resolver.
     if _pid=$(restart_numa); then
         if health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)"; then
-            log "upgrade OK"
+            _np=$(installed_pkg)
+            cache_apk "$_apk" "${_np:+$_np.apk}" \
+                || log "WARN: could not cache $_apk in $PKGCACHE (disk full?); the next upgrade refuses without a cached copy of ${_np:-this version}" >&2
+            log "upgrade OK: ${_np:-unknown}"
             return 0
         fi
         log "post-upgrade health failed; rolling back"
     else
         log "numa did not come back after the upgrade; rolling back"
     fi
-    [ -n "$_prev" ] || die "no previous ipk to roll back to"
-    opkg install --force-downgrade "$_prev" || die "rollback install failed"
+    [ -f "$_back" ] || die "no cached copy of the previous version to roll back to"
+    apk add "$_back" || die "rollback install failed"
     _pid=$(restart_numa) || die "numa did not come back after the rollback"
     health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)" || die "rollback still unhealthy"
     exit 1
 }
 
+# The newest cached package that is not the installed one.
 cmd_rollback() {
     reexec rollback "$@"
     lock_wait
-    _prev=$(list_ipks | sed -n '2p')
-    [ -n "$_prev" ] || die "no previous ipk"
-    opkg install --force-downgrade "$_prev" || die "rollback install failed"
+    _ip=$(installed_pkg)
+    _prev=''
+    for _f in $(list_apks); do
+        [ "${_f##*/}" = "$_ip.apk" ] && continue
+        _prev=$_f
+        break
+    done
+    [ -n "$_prev" ] || die "no previous apk in $PKGCACHE"
+    apk add "$_prev" || die "rollback install failed"
     _pid=$(restart_numa) || die "numa did not come back after the rollback"
     health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)" || exit 1
-    log "rollback OK"
+    log "rollback OK: $(installed_pkg)"
 }
 
 # --- dnsmasq port handoff --------------------------------------------------
@@ -392,10 +471,37 @@ cmd_rollback() {
 save_dnsmasq() {
     mkdir -p "$STATE_DIR"
     {
-        echo "port=$(uci -q get dhcp.@dnsmasq[0].port)"
-        echo "noresolv=$(uci -q get dhcp.@dnsmasq[0].noresolv)"
-        echo "localuse=$(uci -q get dhcp.@dnsmasq[0].localuse)"
+        echo "port=$(uci -q get dhcp.@dnsmasq[0].port || true)"
+        echo "noresolv=$(uci -q get dhcp.@dnsmasq[0].noresolv || true)"
+        echo "localuse=$(uci -q get dhcp.@dnsmasq[0].localuse || true)"
     } > "$STATE_DIR/dnsmasq.orig"
+}
+
+# noresolv=1 without explicit server= entries leaves dnsmasq with no upstream:
+# a leftover of an earlier handoff. Snapshotting it would make disable restore
+# the leak. With server= entries noresolv=1 is a legitimate setting.
+refuse_leaked_noresolv() {
+    [ "$(uci -q get dhcp.@dnsmasq[0].noresolv || true)" = 1 ] || return 0
+    [ -z "$(uci -q get dhcp.@dnsmasq[0].server || true)" ] || return 0
+    die "dhcp.@dnsmasq[0].noresolv=1 is set and UCI has no dhcp.@dnsmasq[0].server entries; a failed handoff leaked it. server= lines in /etc/dnsmasq.conf or a conf-dir file are not counted: if noresolv=1 is intended, move them to UCI (uci add_list dhcp.@dnsmasq[0].server=ADDR). Otherwise: uci delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq restart"
+}
+
+# Sets or deletes one dnsmasq option from the snapshot. A key absent from the
+# snapshot is left alone.
+restore_dnsmasq_opt() { # restore_dnsmasq_opt KEY
+    grep -q "^$1=" "$STATE_DIR/dnsmasq.orig" || return 0
+    _rv=$(sed -n "s/^$1=//p" "$STATE_DIR/dnsmasq.orig")
+    if [ -n "$_rv" ]; then
+        uci set "dhcp.@dnsmasq[0].$1=$_rv"
+    else
+        uci -q delete "dhcp.@dnsmasq[0].$1" || true
+    fi
+}
+
+enable_fail() { # enable_fail MESSAGE
+    _rollback=0
+    cmd_disable || log "ERROR: dnsmasq was not verified back on :53 after the failed enable" >&2
+    die "$1"
 }
 
 cmd_enable() {
@@ -405,6 +511,7 @@ cmd_enable() {
     [ -z "$_dport" ] && _dport=53
     [ "$_dport" = 5354 ] && die "dnsmasq is already on :5354; numa looks enabled (run disable first)"
     [ -x /usr/sbin/numa ] || die "numa not installed at /usr/sbin/numa (run bootstrap)"
+    refuse_leaked_noresolv
 
     lock_wait
 
@@ -441,16 +548,14 @@ cmd_enable() {
     uci commit dhcp
     /etc/init.d/dnsmasq restart
 
-    _i=0
+    _i=0; _up=0
     while [ "$_i" -lt 20 ]; do
-        netstat -ln 2>/dev/null | grep -q ':5354' && break
+        answers 127.0.0.1 5354 && { _up=1; break; }
         _i=$((_i + 1)); sleep 1
     done
-    if netstat -ln 2>/dev/null | grep -q ':53 '; then
-        log "something still on :53; disabling"
-        _rollback=0
-        cmd_disable
-        die "port 53 still held"
+    [ "$_up" = 1 ] || enable_fail "dnsmasq does not answer on :5354"
+    if answers 127.0.0.1 53; then
+        enable_fail "something still answers on :53 (port held)"
     fi
 
     /etc/init.d/numa enable
@@ -463,21 +568,16 @@ cmd_enable() {
         _i=$((_i + 1)); sleep 1
     done
 
-    if ! _pid=$(wait_pid); then
-        _rollback=0
-        cmd_disable
-        die "numa did not start"
-    fi
-    if ! health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)"; then
-        _rollback=0
-        cmd_disable
-        die "enable health failed"
-    fi
+    _pid=$(wait_pid) || enable_fail "numa did not start"
+    health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)" || enable_fail "enable health failed"
 
     grep -q '127.0.0.1' /tmp/resolv.conf || log "WARN: /tmp/resolv.conf lost 127.0.0.1"
 
-    _cron='* * * * * /usr/sbin/numa-ctl watchdog'
-    grep -qF "$_cron" /etc/crontabs/root 2>/dev/null || echo "$_cron" >> /etc/crontabs/root
+    # The guard keeps the entry silent after the package is removed.
+    _cron="* * * * * [ -x /usr/sbin/numa-ctl ] && /usr/sbin/numa-ctl watchdog"
+    { grep -vF "$CRON_TAG" /etc/crontabs/root 2>/dev/null || true; echo "$_cron"; } > /tmp/numa-crontab.new
+    cat /tmp/numa-crontab.new > /etc/crontabs/root
+    rm -f /tmp/numa-crontab.new
     /etc/init.d/cron restart 2>/dev/null || true
     rm -f "$STATE_DIR/FAILED_OPEN"
 
@@ -486,18 +586,38 @@ cmd_enable() {
     log "numa enabled"
 }
 
+# Without a snapshot nothing is known about the original dnsmasq settings:
+# change nothing and say what to run. numa and the service are left alone too,
+# since stopping the resolver on an unverified handoff can take DNS down.
+disable_no_snapshot() {
+    _dn_port=$(uci -q get dhcp.@dnsmasq[0].port || true)
+    log "ERROR: no $STATE_DIR/dnsmasq.orig; dnsmasq settings NOT restored (port=${_dn_port:-unset} noresolv=$(uci -q get dhcp.@dnsmasq[0].noresolv || echo unset))" >&2
+    {
+        echo "Restore by hand, adjusting to what this router had before numa."
+        echo "Run in this order: numa holds :53 until it is stopped, and dnsmasq cannot start on it."
+        echo "  /etc/init.d/numa stop"
+        echo "  uci -q delete dhcp.@dnsmasq[0].port"
+        if [ -f "$STATE_DIR/dhcp-dns-added" ]; then
+            while IFS= read -r _s; do
+                [ -n "$_s" ] && echo "  uci -q del_list dhcp.$_s.dhcp_option=6,0.0.0.0"
+            done < "$STATE_DIR/dhcp-dns-added"
+        fi
+        echo "  [ -z \"\$(uci -q get dhcp.@dnsmasq[0].server)\" ] && uci -q delete dhcp.@dnsmasq[0].noresolv"
+        echo "  uci commit dhcp"
+        echo "  /etc/init.d/dnsmasq restart"
+        echo "  dig +short @127.0.0.1 example.com    # must print an address"
+        echo "  /etc/init.d/numa disable"
+    } >&2
+    return 1
+}
+
 cmd_disable() {
+    [ -f "$STATE_DIR/dnsmasq.orig" ] || { disable_no_snapshot; return 1; }
+
     /etc/init.d/numa stop 2>/dev/null || true
     /etc/init.d/numa disable 2>/dev/null || true
 
-    if [ -f "$STATE_DIR/dnsmasq.orig" ]; then
-        _port=$(sed -n 's/^port=//p' "$STATE_DIR/dnsmasq.orig")
-        _noresolv=$(sed -n 's/^noresolv=//p' "$STATE_DIR/dnsmasq.orig")
-        _localuse=$(sed -n 's/^localuse=//p' "$STATE_DIR/dnsmasq.orig")
-        if [ -n "$_port" ]; then uci set "dhcp.@dnsmasq[0].port=$_port"; else uci -q delete dhcp.@dnsmasq[0].port; fi
-        if [ -n "$_noresolv" ]; then uci set "dhcp.@dnsmasq[0].noresolv=$_noresolv"; else uci -q delete dhcp.@dnsmasq[0].noresolv; fi
-        if [ -n "$_localuse" ]; then uci set "dhcp.@dnsmasq[0].localuse=$_localuse"; else uci -q delete dhcp.@dnsmasq[0].localuse; fi
-    fi
+    for _k in port noresolv localuse; do restore_dnsmasq_opt "$_k"; done
 
     if [ -f "$STATE_DIR/dhcp-dns-added" ]; then
         while IFS= read -r _s; do
@@ -510,15 +630,24 @@ cmd_disable() {
     uci commit dhcp
     /etc/init.d/dnsmasq restart
 
-    _i=0
+    # The snapshot stays until a query is answered, so a failed restore can be
+    # retried.
+    _ok=0; _i=0
     while [ "$_i" -lt 20 ]; do
-        netstat -ln 2>/dev/null | grep -q ':53 ' && break
+        _r=$(probe 127.0.0.1 53 example.com A)
+        is_ipv4 "$_r" && { _ok=1; break; }
         _i=$((_i + 1)); sleep 1
     done
-    _r=$(probe 127.0.0.1 53 example.com A)
-    is_ipv4 "$_r" || log "WARN: dnsmasq not resolving on :53"
+    if [ "$_ok" = 0 ]; then
+        if answers 127.0.0.1 53; then
+            log "ERROR: dnsmasq restored from the snapshot and answers on :53, but example.com does not resolve (WAN down, or dnsmasq has no upstream); snapshot kept in $STATE_DIR/dnsmasq.orig" >&2
+        else
+            log "ERROR: dnsmasq restored from the snapshot but nothing answers on :53; snapshot kept in $STATE_DIR/dnsmasq.orig" >&2
+        fi
+        return 1
+    fi
     rm -f "$STATE_DIR/dnsmasq.orig"
-    log "numa disabled; dnsmasq back on :53 (cutover state left as is)"
+    log "numa disabled; dnsmasq answers on :53 (cutover state left as is)"
 }
 
 # --- cutover ---------------------------------------------------------------
@@ -571,6 +700,7 @@ cmd_cutover() {
 # --- watchdog --------------------------------------------------------------
 
 cmd_watchdog() {
+    [ -x /usr/sbin/numa ] || exit 0
     lock_nowait || exit 0
     /etc/init.d/numa enabled >/dev/null 2>&1 || exit 0
     [ -f "$STATE_DIR/FAILED_OPEN" ] && exit 0
@@ -585,20 +715,24 @@ cmd_watchdog() {
     echo "$_n" > /tmp/numa-watchdog.fail
     if [ "$_n" -ge 3 ]; then
         log "watchdog: 3 consecutive failures, failing open"
-        cmd_disable
+        _wd_rc=0
+        cmd_disable || _wd_rc=$?
         touch "$STATE_DIR/FAILED_OPEN"
-        log "daemon.crit: numa failed open after 3 misses"
+        if [ "$_wd_rc" = 0 ]; then
+            log "daemon.crit: numa failed open after 3 misses"
+        else
+            log "daemon.crit: numa failed 3 probes and dnsmasq was NOT restored; see the disable output above"
+            return "$_wd_rc"
+        fi
     fi
 }
 
 # --- status ----------------------------------------------------------------
 
 # GET with the API token as a Bearer header. The header goes to curl on stdin
-# (-K -), so the token never appears in any process's argv; uclient-fetch has
-# no equivalent, so there is no fallback to it. -q and --noproxy keep ~/.curlrc
+# (-K -), so the token never appears in any process's argv. -q and --noproxy keep ~/.curlrc
 # and an exported http_proxy from redirecting the token to another host.
 http_get_token() { # http_get_token <url> <token>
-    command -v curl >/dev/null 2>&1 || return 1
     _ht_tok=$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')
     _ht_out=$(printf 'header = "Authorization: Bearer %s"\n' "$_ht_tok" \
         | curl -q -fsS -m 10 --noproxy '*' -K - "$1" 2>/dev/null) || return 1
@@ -610,17 +744,15 @@ http_get_token() { # http_get_token <url> <token>
 # the `upstreams` list. The API sits on the LAN address, so the request is not
 # loopback and needs the token.
 upstream_stats() {
-    command -v jsonfilter >/dev/null 2>&1 || return 0
     _us_v4=$(lan_v4); _us_api=$(api_port)
     [ -n "$_us_v4" ] && [ -n "$_us_api" ] || return 0
-    command -v curl >/dev/null 2>&1 || { echo 'upstreams: unavailable (needs curl to send the API token)'; return 0; }
     _us_tok=$(cat "$STATE_DIR/api_token" 2>/dev/null || true)
     [ -n "$_us_tok" ] || _us_tok=$(cfg_get api_token)
     if ! _us_j=$(http_get_token "http://$_us_v4:$_us_api/stats" "$_us_tok"); then
         echo 'upstreams: unavailable (API down or token rejected)'
         return 0
     fi
-    _us_i=0
+    _us_i=0; _us_tot=0; _us_pfail=''; _us_pzero=''; _us_fk=''; _us_fa=''
     printf 'upstreams:\n'
     while :; do
         _us_a=$(jsonfilter -s "$_us_j" -e "@.upstreams[$_us_i].addr" 2>/dev/null || true)
@@ -635,17 +767,72 @@ upstream_stats() {
             "${_us_p:--}" \
             "$([ "$_us_f" = true ] && echo '  asked-first')" \
             "$([ "$_us_x" = true ] && echo '  FAILED')"
+        _us_tot=$((_us_tot + ${_us_n:-0}))
+        [ "$_us_f" != true ] || { _us_fk=$_us_k; _us_fa=$_us_a; }
+        if [ "$_us_k" = primary ]; then
+            [ "$_us_x" != true ] || _us_pfail="$_us_pfail $_us_a"
+            [ "${_us_n:-0}" -ne 0 ] || _us_pzero="$_us_pzero $_us_a"
+        fi
         _us_i=$((_us_i + 1))
     done
-    [ "$_us_i" -gt 0 ] || echo '  (none reported)'
+    [ "$_us_i" -gt 0 ] || { echo '  (none reported)'; return 0; }
+
+    # failed = 20 strikes in numa; answers count since numa started.
+    [ -z "$_us_pfail" ] || log "WARN: primary upstream marked failed:$_us_pfail; the fallback is carrying the traffic"
+    if [ "$_us_fk" != primary ] && [ "$_us_i" -gt 1 ]; then
+        log "WARN: ${_us_fa:-?} (a fallback) is asked first, not the primary"
+    fi
+    if [ -n "$_us_pzero" ] && [ "$_us_tot" -gt 0 ]; then
+        log "WARN: primary upstream has answered no query since numa started:$_us_pzero"
+    fi
+}
+
+# Contents of the chains GL's dns_dispatcher jumps to. They are empty until a
+# GL UI toggle fills them; filled, they can redirect client DNS away from numa
+# and dnsmasq.
+dispatcher_report() {
+    _dd_targets=$(nft list chain inet dns_table dns_dispatcher 2>/dev/null \
+        | sed -n 's/^[[:space:]]*jump[[:space:]]*//p')
+    if [ -z "$_dd_targets" ]; then
+        echo 'dns_dispatcher: not present'
+        return 0
+    fi
+    printf 'dns_dispatcher:\n'
+    _dd_bad=0
+    for _c in $_dd_targets; do
+        _dd_rules=$(nft list chain inet dns_table "$_c" 2>/dev/null | awk '
+            /^table / || /^[[:space:]]*chain / || /^[[:space:]]*}[[:space:]]*$/ { next }
+            { sub(/^[[:space:]]+/, ""); print }')
+        if [ -z "$_dd_rules" ]; then
+            printf '  %s: empty\n' "$_c"
+        else
+            printf '  %s:\n' "$_c"
+            printf '%s\n' "$_dd_rules" | sed 's/^/    /'
+            _dd_bad=1
+        fi
+    done
+    [ "$_dd_bad" = 0 ] || log "WARN: dns_dispatcher has rules: client DNS on :53 may be redirected away from numa (see the chains above)"
+}
+
+cron_report() {
+    _cr_n=$(grep -cF "$CRON_TAG" /etc/crontabs/root 2>/dev/null || true)
+    printf 'watchdog cron: %s entr%s\n' "${_cr_n:-0}" "$([ "${_cr_n:-0}" = 1 ] && echo y || echo ies)"
+    if [ "${_cr_n:-0}" -gt 1 ]; then
+        log "WARN: duplicate watchdog cron entries in /etc/crontabs/root"
+    fi
+    if /etc/init.d/numa enabled >/dev/null 2>&1; then
+        [ "${_cr_n:-0}" -ge 1 ] || log "WARN: numa is enabled but no watchdog cron entry exists"
+    elif [ "${_cr_n:-0}" -ge 1 ]; then
+        log "WARN: stale watchdog cron entry: numa is not enabled (it is harmless; remove the line from /etc/crontabs/root)"
+    fi
 }
 
 cmd_status() {
     printf 'version:   installed=%s\n' "$(installed_version)"
+    _pkg=$(installed_pkg || true)
+    printf 'package:   %s\n' "${_pkg:-none}"
     _pid=$(numa_pid)
     printf 'pid:       %s\n' "${_pid:-none}"
-    printf 'listeners:\n'
-    netstat -ln 2>/dev/null | grep -E ':(53|5354|5380) ' || echo '  (netstat unavailable)'
     _dport=$(uci -q get dhcp.@dnsmasq[0].port || true)
     [ -z "$_dport" ] && _dport=53
     if [ "$_dport" != 5354 ] && [ -f "$STATE_DIR/dnsmasq.orig" ]; then
@@ -654,8 +841,6 @@ cmd_status() {
     printf 'dnsmasq port: %s\n' "$_dport"
     _dom=$(uci -q get dhcp.@dnsmasq[0].domain 2>/dev/null || true)
     printf 'dnsmasq domain: %s\n' "${_dom:-none}"
-    # stderr discarded: the helper's "timeout not installed" warning is about
-    # gen-config and would mislead here; without it the check is skipped.
     _ts=$(tailscale_magicdns_suffix 2>/dev/null || true)
     for _d in $_dom; do
         if ts_shadows "$(norm_suffix "$_d")" "$(norm_suffix "$_ts")"; then
@@ -666,7 +851,8 @@ cmd_status() {
     if [ -n "$_pid" ]; then upstream_stats; fi
     printf 'resolv.conf:\n'; sed 's/^/  /' /tmp/resolv.conf 2>/dev/null || true
     printf 'failed_open: %s\n' "$([ -f "$STATE_DIR/FAILED_OPEN" ] && echo yes || echo no)"
-    printf 'install:  %s\n' "$(opkg list-installed numa 2>/dev/null | awk '{print $3}')"
+    dispatcher_report
+    cron_report
 }
 
 # --- gen-config ------------------------------------------------------------
@@ -715,13 +901,7 @@ EOF
 # Empty when tailscale is absent, MagicDNS is off, or the status call fails.
 tailscale_magicdns_suffix() {
     command -v tailscale >/dev/null 2>&1 || return 0
-    if ! command -v timeout >/dev/null 2>&1; then
-        # A wedged tailscaled must not hang gen-config, and dropping to no rule
-        # silently would look like the suffix moved on its own. stderr: the
-        # caller captures this function's stdout as the suffix.
-        log "WARN: timeout not installed; MagicDNS rule omitted" >&2
-        return 0
-    fi
+    # timeout: a wedged tailscaled must not hang gen-config.
     _tj=$(timeout 5 tailscale status --json 2>/dev/null || true)
     [ -n "$_tj" ] || return 0
     _q_en='@["CurrentTailnet"]["MagicDNSEnabled"]'
@@ -760,9 +940,6 @@ cmd_gen_config() {
         esac
         shift
     done
-    need ubus "busybox built-in"
-    need jsonfilter "opkg install jsonfilter"
-
     _wan=$(wan_networks)
     _suffix=; _api=
     for _s in $(uci show dhcp 2>/dev/null | sed -n "s/^dhcp\.\([^.]*\)=dhcp$/\1/p"); do
@@ -884,16 +1061,16 @@ EOF
 usage() {
     cat <<'EOF'
 usage: numa-ctl COMMAND [args]
-  check                         verify manifest signature, show versions
-  fetch [ver]                   download+verify the ipk
-  stage (--ipk F|--variant V|--binary F) [--keep]   run a candidate on :5399 and health-check
-  upgrade [ver]                 fetch + stage + opkg install + health (rollback on fail)
-  rollback                      install the previous cached ipk
+  stage (--apk F|--variant V|--binary F) [--keep]   probe the upstreams, run a candidate on :5399 and health-check
+                                (--variant runs an unsigned binary: test only)
+  upgrade [--no-backup] [file.apk]   stage + apk add + health (default: newest in /etc/numa/pkgcache; rollback on fail;
+                                refuses when the installed version has no cached copy unless --no-backup)
+  rollback                      apk add the newest cached package that is not installed
   enable                        hand :53 to numa, health-check, install watchdog
-  disable                       restore dnsmasq on :53
+  disable                       restore dnsmasq from the snapshot and verify it answers on :53
   cutover [--revert] POOL       point one DHCP pool's DNS at the router
   watchdog                      cron self-check; fails open after 3 misses
-  status                        show listeners, versions, drift
+  status                        show versions, drift
   gen-config [--apply]          generate numa.toml
 EOF
 }
@@ -902,8 +1079,6 @@ main() {
     _cmd=${1:-}
     [ $# -gt 0 ] && shift || true
     case "$_cmd" in
-        check) cmd_check ;;
-        fetch) cmd_fetch "$@" ;;
         stage) cmd_stage "$@" ;;
         upgrade) cmd_upgrade "$@" ;;
         rollback) cmd_rollback "$@" ;;

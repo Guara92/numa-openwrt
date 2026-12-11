@@ -1,0 +1,14 @@
+#!/bin/sh
+# Real removal only: apk does not run pre-deinstall on an upgrade.
+# Restore dnsmasq to :53 before the binary disappears. apk removes the package
+# even if this script fails, so this is a best-effort safety net.
+if [ -x /usr/sbin/numa-ctl ]; then
+    /usr/sbin/numa-ctl disable >/dev/null 2>&1 || true
+    /etc/init.d/numa stop >/dev/null 2>&1 || true
+fi
+
+# The watchdog entry is useless without the package; the guard in the cron line
+# keeps it silent if this does not run.
+sed -i '/numa-ctl watchdog/d' /etc/crontabs/root 2>/dev/null || true
+
+exit 0
