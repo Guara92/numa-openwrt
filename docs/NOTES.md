@@ -104,9 +104,11 @@ Present: `dig` (BIND 9.20.23, with `+https`, `+tls`, `+tls-ca`), `curl` 8.6.0,
 Absent: `od`, `stat`, `xxd`, `base64`, `diff`. `sleep` takes whole seconds only
 and `grep` has no `--line-buffered`. `numa-ctl` orders the package cache with
 `ls -t` for that reason, and probes DoH and DoT upstreams with `dig` instead of
-decoding a reply. Without `diff`, `gen-config` skips its diff silently. Compare two
-files with `grep -vxFf a b; grep -vxFf b a`: empty output both ways means they
-are identical (or use `cmp`).
+decoding a reply. Without `diff`, `gen-config` skips its diff silently. Use
+`cmp -s a b` to test whether two files are identical. `grep -vxFf a b; grep -vxFf b a`
+lists the lines of one file that the other lacks; it compares line membership only,
+so reordered or repeated lines go unnoticed and empty output does not prove the
+files are identical.
 
 `numa-ctl` assumes the present tools and does not probe for alternatives. A
 missing tool is a loud failure on a device you can log into. Check any new

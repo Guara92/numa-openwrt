@@ -44,9 +44,12 @@ run `gen-config --apply` on a customised file: it replaces the whole
 `numa.toml` and drops every `[[forwarding]]` rule you added, including GL dynamic
 DNS rules. `gen-config` without `--apply` writes `numa.toml.new` and prints a diff
 only when the router has `diff`; the Flint 4 does not (BusyBox). Compare by hand,
-then delete the file:
+then delete the file. `cmp` detects any difference, reordered lines included; the
+greps then locate missing lines, but compare line membership only, so a swap of
+lines between two `[[forwarding]]` blocks shows up in `cmp` and not in them:
 
 ```sh
+cmp -s /etc/numa/numa.toml /etc/numa/numa.toml.new && echo identical
 grep -vxFf /etc/numa/numa.toml /etc/numa/numa.toml.new     # only in the generated file
 grep -vxFf /etc/numa/numa.toml.new /etc/numa/numa.toml     # only in the live file
 rm /etc/numa/numa.toml.new
@@ -291,14 +294,29 @@ down for about 3 to 4 minutes before dnsmasq is back (169 s measured on the Flin
 4, plus up to a minute if the hang starts just after a tick).
 
 If there is no `state/dnsmasq.orig`, `disable` (and so the watchdog) changes
-nothing, logs that dnsmasq was **not** restored and exits non-zero. The log has
-the commands to run by hand.
+nothing, does not stop numa, logs that dnsmasq was **not** restored and exits
+non-zero. The restore steps go to stderr, not to the log: run `numa-ctl disable` in
+a terminal to see them, and run them in the order shown.
 
-Test it with `kill -STOP $(pidof numa)` and `logread -f -e numa-ctl`. This takes
-DNS down for the whole drill (about 3 minutes), so do it when the LAN can lose
-DNS, and keep an SSH session open by IP. After `watchdog: 3 consecutive failures,
-failing open` and `numa disabled`, numa is gone; `numa-ctl enable` brings it back
-and clears `FAILED_OPEN`.
+If dnsmasq does not answer on `:53` after the restore, `disable` keeps the
+snapshot, logs an `ERROR: dnsmasq restored from the snapshot ...` line instead of
+`numa disabled`, and exits non-zero. The watchdog sets `FAILED_OPEN` and does not
+retry. Read that `ERROR` line (dnsmasq answers but cannot resolve, or does not
+answer at all), fix the listener or the upstream, and run `numa-ctl disable` again
+while the snapshot remains. Run `numa-ctl enable` only after
+`numa disabled; dnsmasq answers on :53` is logged and you want numa back.
+
+Test it only after `numa-ctl enable` has completed and `ls /etc/numa/state/dnsmasq.orig`
+finds the snapshot: without it the drill leaves a stopped numa holding `:53`, and
+DNS stays down. Then run `kill -STOP $(pidof numa)` with `logread -f -e numa-ctl`,
+from an SSH session opened by IP. This takes DNS down for the whole drill (about 3
+minutes), so do it when the LAN can lose DNS. After `watchdog: 3 consecutive
+failures, failing open` and `numa disabled`, numa is gone; `numa-ctl enable` brings
+it back and clears `FAILED_OPEN`.
+
+If the drill leaves DNS down, `kill -CONT $(pidof numa)` gives it back at once, and
+`rm /etc/numa/state/FAILED_OPEN` re-arms the watchdog. Or run `numa-ctl disable`
+in the SSH session and follow the steps it prints.
 
 ## Open decisions
 
