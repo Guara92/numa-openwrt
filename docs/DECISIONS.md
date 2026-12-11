@@ -41,7 +41,10 @@ grows past 64 MB.
 
 **Decision.** The package carries the `generic` binary (`build.publish =
 "generic"` in `upstream.lock`). The `cortex-a73` binary is still built and
-uploaded for `numa-ctl stage --variant cortex-a73`, nothing else.
+uploaded for `numa-ctl stage --variant cortex-a73`, nothing else. That path runs
+an unsigned binary as root on `:5399`: its `.sha256` comes from the same release
+and only catches a damaged download. `stage` warns when it is used, and it is
+for testing.
 
 **Evidence.** Protocol v2, 2026-11-18, numa v0.25.2-r1, GL-BE14000 (MT7988A, 4x
 Cortex-A73), router idle, 12 runs in ABBA order, 6 pairs. The noise floor from an

@@ -101,6 +101,9 @@ own transport and stop if any is dead. `enable` refuses when
 `dhcp.@dnsmasq[0].noresolv=1` is set and dnsmasq has no `server=` entries:
 that is a leftover of a failed handoff, and it would be snapshotted as the
 original. `noresolv=1` next to `server=` entries is a normal setting and passes.
+Only UCI `dhcp.@dnsmasq[0].server` entries count: `server=` lines in
+`/etc/dnsmasq.conf` or a conf-dir file do not, so move those to UCI
+(`uci add_list dhcp.@dnsmasq[0].server=ADDR`) before `enable`.
 
 ## Hard rules
 
@@ -143,22 +146,27 @@ Before flashing:
 3. `numa-ctl disable` (restores dnsmasq on `:53` and checks that it answers).
 
 The flash removes `/usr/sbin/numa`, `/usr/sbin/numa-ctl` and `/etc/init.d/numa`
-with the package; `numa.toml`, `state/` and `pkgcache/` stay. After it boots:
+with the package; `numa.toml`, `state/` and `pkgcache/` stay. `/tmp` is empty
+after the reboot, so copy the installer and the key again from the PC, then
+install from the cache:
 
 ```sh
-ls /etc/numa/pkgcache/ /etc/apk/keys/
-sh /tmp/bootstrap.sh /tmp/numa-openwrt.pem /etc/numa/pkgcache/numa-<version>.apk
-numa-ctl enable
+scp -O bootstrap.sh keys/numa-openwrt.pem root@router:/tmp/
+ssh root@router 'ls /etc/numa/pkgcache/ /etc/apk/keys/'
+ssh root@router 'sh /tmp/bootstrap.sh /tmp/numa-openwrt.pem /etc/numa/pkgcache/numa-<version>.apk'
+ssh root@router 'numa-ctl enable'
 ```
 
-`bootstrap.sh` needs the key file; if `/etc/apk/keys/numa-openwrt.pem`
-survived, pass that path. If the cache is empty, `scp -O` the package from the
-PC. A re-installed package keeps your `numa.toml`, so no `gen-config` is needed.
+If `/etc/apk/keys/numa-openwrt.pem` survived, pass that path and skip copying the
+key. If the cache is empty, also `scp -O numa-<version>.apk` to `/tmp/` and pass
+that path. A re-installed package keeps your `numa.toml`, and `bootstrap.sh`
+does not print the `gen-config --apply` step then: it would overwrite the file.
 
 If the flash ran **without** `numa-ctl disable`, dnsmasq is still on `:5354`
 with numa gone, and the router has no resolver on `:53`: nothing that needs a
 name will work, including a URL fetch. Use `--repair`, which puts dnsmasq back on
-`:53` first and checks that it answers, then installs:
+`:53` first and checks that it answers, then installs. Copy the three files as
+in "First install" (`bootstrap.sh`, the key and the package), then:
 
 ```sh
 sh /tmp/bootstrap.sh --repair /tmp/numa-openwrt.pem /tmp/numa-<version>.apk
@@ -166,8 +174,16 @@ sh /tmp/bootstrap.sh --repair /tmp/numa-openwrt.pem /tmp/numa-<version>.apk
 
 With `state/dnsmasq.orig` present it restores exactly what the snapshot holds.
 Without it, it deletes `port`, and deletes `noresolv` only when dnsmasq has no
-`server=` entries. By hand, the same fix is:
-`uci -q delete dhcp.@dnsmasq[0].port && uci commit dhcp && /etc/init.d/dnsmasq restart`.
+`server=` entries. A repair that stopped before dnsmasq answered keeps the
+snapshot, and running `--repair` again retries the restart and the check. By
+hand, the same fix is:
+
+```sh
+uci -q delete dhcp.@dnsmasq[0].port
+[ -z "$(uci -q get dhcp.@dnsmasq[0].server)" ] && uci -q delete dhcp.@dnsmasq[0].noresolv
+uci commit dhcp && /etc/init.d/dnsmasq restart
+dig +short @127.0.0.1 example.com    # must print an address
+```
 
 Afterwards:
 
@@ -191,8 +207,15 @@ ssh root@router 'numa-ctl upgrade /tmp/numa-<version>.apk'
 `upgrade` probes the upstreams, stages the new binary on `:5399` from the
 package, runs `apk add`, restarts numa and runs the health suite. On a failure
 it reinstalls the cached copy of the version it replaced, and exits non-zero. On
-success it caches the new file; the cache keeps the two newest. `upgrade` with no
-file installs the newest cached one.
+success it caches the new file under the installed package's name
+(`numa-<version>.apk`), whatever the file was called; the cache keeps the two
+newest. `upgrade` with no file installs the newest cached one.
+
+`upgrade` refuses to start when the installed version has no copy in the cache,
+because a failed upgrade could not be rolled back. Copy that version's signed
+`.apk` to `/etc/numa/pkgcache/numa-<installed-version>.apk` and run it again.
+`numa-ctl upgrade --no-backup FILE` skips the check and accepts that a failure
+leaves the new package installed.
 
 ```sh
 numa-ctl rollback       # apk add the newest cached package that is not installed
@@ -202,6 +225,8 @@ After a second `rollback` you are back on the newer version: the cache is two
 files and the command swaps to the one that is not installed.
 
 `apk add /tmp/numa-<version>.apk` alone also works and runs none of the checks.
+It does not fill the cache either, so the next `upgrade` refuses until the
+installed version's `.apk` is in `/etc/numa/pkgcache/`.
 `stage` runs the candidate on `:5399` with a copy of the live state, so a bad
 binary never touches `:53`.
 

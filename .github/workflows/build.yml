@@ -159,7 +159,7 @@ jobs:
             set -eu
             # apk installs without flags only where its package cache works. A
             # scratch root under /tmp gets no usable cache, and apk refuses it.
-            TMPDIR=$(dirname "$4")
+            export TMPDIR=$(dirname "$4")
             APK=$6 BUSYBOX=$7 PUBLISH_VARIANT=$1 KEY=$2 sh scripts/mkapk.sh
             chown "$5" "dist/numa-$3.apk" "dist/numa-$3.apk.sha256"
             APK=$6 BUSYBOX=$7 PUBLISH_VARIANT=$1 KEY=$2 VERIFY_KEYS_DIR=$4 \

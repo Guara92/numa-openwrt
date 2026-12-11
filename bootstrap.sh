@@ -44,7 +44,10 @@ restore_opt() { # restore_opt KEY: set or delete one option from the snapshot
 
 repair_dnsmasq() {
     port=$(uci -q get dhcp.@dnsmasq[0].port || true)
-    if [ "$port" != 5354 ]; then
+    # A kept snapshot means an earlier repair or disable did not finish: the port
+    # may already be back while dnsmasq is still down, so retry the restart and
+    # the probe.
+    if [ "$port" != 5354 ] && [ ! -f "$STATE_DIR/dnsmasq.orig" ]; then
         log "repair: dnsmasq port is ${port:-53}; nothing to do"
         return 0
     fi
@@ -61,7 +64,7 @@ repair_dnsmasq() {
         fi
     fi
     uci commit dhcp
-    /etc/init.d/dnsmasq restart
+    /etc/init.d/dnsmasq restart || die "repair: dnsmasq restart failed; run --repair again"
 
     i=0
     while [ "$i" -lt 20 ]; do
@@ -100,9 +103,13 @@ chmod 0644 "$KEYDIR/numa-openwrt.pem"
 
 apk add "$apk" || die "apk add failed"
 
-# numa-ctl rollback and upgrade work from this cache; keep the two newest.
+# numa-ctl rollback and upgrade work from this cache; keep the two newest. The
+# file is cached under the package identity apk reports, which upgrade looks up;
+# the given file name is only the fallback.
 mkdir -p "$PKGCACHE"
-name=${apk##*/}
+pkg=$(apk list -I numa 2>/dev/null | awk 'NR == 1 { print $1 }')
+name=${pkg:+$pkg.apk}
+name=${name:-${apk##*/}}
 cp "$apk" "$PKGCACHE/.$name.tmp"
 mv -f "$PKGCACHE/.$name.tmp" "$PKGCACHE/$name"
 touch "$PKGCACHE/$name"
@@ -110,11 +117,17 @@ touch "$PKGCACHE/$name"
 ls -t "$PKGCACHE"/numa-*.apk | sed -n '3,$p' | while read -r f; do rm -f "$f"; done
 
 log "installed ${name%.apk} (no service started)"
+echo "Next steps:"
+n=1
+if [ -f /etc/numa/numa.toml ]; then
+    echo "  /etc/numa/numa.toml is kept; gen-config --apply would overwrite it, so skip it."
+else
+    echo "  $n. numa-ctl gen-config --apply"
+    n=$((n + 1))
+fi
 cat <<EOF
-Next steps:
-  1. numa-ctl gen-config --apply
-  2. numa-ctl stage --apk $PKGCACHE/$name
-  3. numa-ctl enable
-  4. test one client: set its DNS to the router
-  5. numa-ctl cutover lan
+  $n. numa-ctl stage --apk $PKGCACHE/$name
+  $((n + 1)). numa-ctl enable
+  $((n + 2)). test one client: set its DNS to the router
+  $((n + 3)). numa-ctl cutover lan
 EOF

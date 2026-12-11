@@ -128,9 +128,11 @@ list_apks() { # newest first
 }
 
 # Copy beside the cache and rename in: a failed copy must not destroy the
-# cached file that offline rollback depends on. Keeps the two newest.
-cache_apk() { # cache_apk FILE
-    _ca_name=${1##*/}
+# cached file that offline rollback depends on. Keeps the two newest. NAME is
+# the installed package identity (numa-<version>.apk): upgrade looks the backup
+# up by it, so a renamed file would otherwise never be found.
+cache_apk() { # cache_apk FILE [NAME]
+    _ca_name=${2:-${1##*/}}
     mkdir -p "$PKGCACHE"
     if ! [ "$1" -ef "$PKGCACHE/$_ca_name" ]; then
         cp "$1" "$PKGCACHE/.$_ca_name.tmp"
@@ -223,21 +225,22 @@ ula_addr() {
 
 # Quoted strings of [upstream] address/fallback, one per line. Single-line or
 # multi-line arrays, or a bare string; `#` inside quotes is part of the value
-# (tls://ip#host).
+# (tls://ip#host). Double and single quotes both delimit a string, and a comment
+# may follow the table header, as TOML allows.
 cfg_upstreams() {
     awk '
-        /^[[:space:]]*\[/ && !col { sec = $0; gsub(/[[:space:]]/, "", sec) }
+        /^[[:space:]]*\[/ && !col { sec = $0; sub(/[[:space:]]*#.*/, "", sec); gsub(/[[:space:]]/, "", sec) }
         sec == "[upstream]" {
             line = $0
             if (!col) {
                 if (line !~ /^[[:space:]]*(address|fallback)[[:space:]]*=/) next
                 sub(/^[^=]*=/, "", line); col = 1; started = 0
             }
-            q = 0; cur = ""
+            q = ""; cur = ""
             for (i = 1; i <= length(line); i++) {
                 c = substr(line, i, 1)
-                if (q) { if (c == "\"") { q = 0; print cur; cur = "" } else cur = cur c; continue }
-                if (c == "\"") { q = 1; continue }
+                if (q != "") { if (c == q) { q = ""; print cur; cur = "" } else cur = cur c; continue }
+                if (c == "\"" || c == "\047") { q = c; continue }
                 if (c == "#") break
                 if (c == "[") started = 1
                 if (c == "]" && started) { col = 0; break }
@@ -298,7 +301,11 @@ probe_upstream() { # probe_upstream ENTRY; one retry
 probe_upstreams() {
     _pu_list=$(cfg_upstreams)
     if [ -z "$_pu_list" ]; then
-        log "no [upstream] address configured; nothing to probe"
+        if grep -q '^[[:space:]]*\[upstream\]' "$CONFIG" 2>/dev/null; then
+            log "WARN: [upstream] is present but no address or fallback could be read; nothing probed" >&2
+        else
+            log "no [upstream] address configured; nothing to probe"
+        fi
         return 0
     fi
     _pu_bad=0
@@ -340,6 +347,7 @@ cmd_stage() {
         cp "$_binary" "$_stage/numa"
     elif [ -n "$_variant" ]; then
         case "$_variant" in ""|*[!a-z0-9-]*) die "invalid variant '$_variant'" ;; esac
+        log "WARN: --variant runs a binary that is not signed; its .sha256 comes from the same release. Test use only." >&2
         fetch "$BASE/numa-$_variant" "$_stage/numa" || die "download failed: $BASE/numa-$_variant"
         fetch "$BASE/numa-$_variant.sha256" "$_stage/numa.sha256" || die "download failed: $BASE/numa-$_variant.sha256"
         # Same release as the binary: catches a damaged download, not a bad release.
@@ -385,9 +393,11 @@ cmd_stage() {
 
 # --- upgrade / rollback ----------------------------------------------------
 
-cmd_upgrade() { # upgrade [file.apk]
+cmd_upgrade() { # upgrade [--no-backup] [file.apk]
     reexec upgrade "$@"
     lock_wait
+    _nobackup=0
+    if [ "${1:-}" = --no-backup ]; then _nobackup=1; shift; fi
     _apk=${1:-}
     if [ -z "$_apk" ]; then
         _apk=$(list_apks | head -n1)
@@ -396,20 +406,31 @@ cmd_upgrade() { # upgrade [file.apk]
     check_apk_name "$_apk"
     _apk=$(abspath "$_apk")
 
+    # A plain `apk add` does not fill the cache, so an installed version can
+    # lack a copy. Without one a failed upgrade leaves the bad package in place.
     _back=''
     _ip=$(installed_pkg)
-    [ -z "$_ip" ] || _back=$PKGCACHE/$_ip.apk
-    [ -f "$_back" ] || log "WARN: no cached copy of the installed version; a failed upgrade cannot be rolled back"
+    if [ -n "$_ip" ]; then
+        _back=$PKGCACHE/$_ip.apk
+        if ! [ -f "$_back" ]; then
+            [ "$_nobackup" = 1 ] \
+                || die "no cached copy of the installed $_ip; a failed upgrade could not be rolled back. Copy its signed apk to $_back, or pass --no-backup"
+            log "WARN: --no-backup: no cached copy of $_ip; a failed upgrade cannot be rolled back" >&2
+        fi
+    fi
 
     cmd_stage --apk "$_apk" || die "staged binary failed health; aborting upgrade"
-    apk add "$_apk" || die "apk add failed"
+    # numa is not restarted yet, so the running daemon is unaffected, but apk can
+    # fail after it replaced files.
+    apk add "$_apk" || die "apk add failed; the package state is unverified (apk list -I numa), numa still runs the old binary"
     # A daemon that never appears is a failed upgrade, not a reason to stop:
     # the new package is already installed and must be rolled back like any
     # other health failure, or the router is left without a resolver.
     if _pid=$(restart_numa); then
         if health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)"; then
-            cache_apk "$_apk"
-            log "upgrade OK: $(installed_pkg)"
+            _np=$(installed_pkg)
+            cache_apk "$_apk" "${_np:+$_np.apk}"
+            log "upgrade OK: ${_np:-unknown}"
             return 0
         fi
         log "post-upgrade health failed; rolling back"
@@ -458,7 +479,7 @@ save_dnsmasq() {
 refuse_leaked_noresolv() {
     [ "$(uci -q get dhcp.@dnsmasq[0].noresolv || true)" = 1 ] || return 0
     [ -z "$(uci -q get dhcp.@dnsmasq[0].server || true)" ] || return 0
-    die "dhcp.@dnsmasq[0].noresolv=1 is set and dnsmasq has no server= entries; a failed handoff leaked it. Fix it first: uci delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq restart"
+    die "dhcp.@dnsmasq[0].noresolv=1 is set and UCI has no dhcp.@dnsmasq[0].server entries; a failed handoff leaked it. server= lines in /etc/dnsmasq.conf or a conf-dir file are not counted: if noresolv=1 is intended, move them to UCI (uci add_list dhcp.@dnsmasq[0].server=ADDR). Otherwise: uci delete dhcp.@dnsmasq[0].noresolv; uci commit dhcp; /etc/init.d/dnsmasq restart"
 }
 
 # Sets or deletes one dnsmasq option from the snapshot. A key absent from the
@@ -568,18 +589,20 @@ disable_no_snapshot() {
     _dn_port=$(uci -q get dhcp.@dnsmasq[0].port || true)
     log "ERROR: no $STATE_DIR/dnsmasq.orig; dnsmasq settings NOT restored (port=${_dn_port:-unset} noresolv=$(uci -q get dhcp.@dnsmasq[0].noresolv || echo unset))" >&2
     {
-        echo "Restore by hand, adjusting to what this router had before numa:"
+        echo "Restore by hand, adjusting to what this router had before numa."
+        echo "Run in this order: numa holds :53 until it is stopped, and dnsmasq cannot start on it."
+        echo "  /etc/init.d/numa stop"
         echo "  uci -q delete dhcp.@dnsmasq[0].port"
         if [ -f "$STATE_DIR/dhcp-dns-added" ]; then
             while IFS= read -r _s; do
                 [ -n "$_s" ] && echo "  uci -q del_list dhcp.$_s.dhcp_option=6,0.0.0.0"
             done < "$STATE_DIR/dhcp-dns-added"
         fi
+        echo "  [ -z \"\$(uci -q get dhcp.@dnsmasq[0].server)\" ] && uci -q delete dhcp.@dnsmasq[0].noresolv"
         echo "  uci commit dhcp"
         echo "  /etc/init.d/dnsmasq restart"
-        echo "noresolv is untouched: delete it only if dnsmasq has no server= entries"
-        echo "(uci delete dhcp.@dnsmasq[0].noresolv)."
-        echo "Then: /etc/init.d/numa stop; /etc/init.d/numa disable"
+        echo "  dig +short @127.0.0.1 example.com    # must print an address"
+        echo "  /etc/init.d/numa disable"
     } >&2
     return 1
 }
@@ -612,7 +635,11 @@ cmd_disable() {
         _i=$((_i + 1)); sleep 1
     done
     if [ "$_ok" = 0 ]; then
-        log "ERROR: dnsmasq restored from the snapshot but example.com does not resolve on :53; snapshot kept in $STATE_DIR/dnsmasq.orig" >&2
+        if answers 127.0.0.1 53; then
+            log "ERROR: dnsmasq restored from the snapshot and answers on :53, but example.com does not resolve (WAN down, or dnsmasq has no upstream); snapshot kept in $STATE_DIR/dnsmasq.orig" >&2
+        else
+            log "ERROR: dnsmasq restored from the snapshot but nothing answers on :53; snapshot kept in $STATE_DIR/dnsmasq.orig" >&2
+        fi
         return 1
     fi
     rm -f "$STATE_DIR/dnsmasq.orig"
@@ -691,6 +718,7 @@ cmd_watchdog() {
             log "daemon.crit: numa failed open after 3 misses"
         else
             log "daemon.crit: numa failed 3 probes and dnsmasq was NOT restored; see the disable output above"
+            return "$_wd_rc"
         fi
     fi
 }
@@ -1030,7 +1058,9 @@ usage() {
     cat <<'EOF'
 usage: numa-ctl COMMAND [args]
   stage (--apk F|--variant V|--binary F) [--keep]   probe the upstreams, run a candidate on :5399 and health-check
-  upgrade [file.apk]            stage + apk add + health (default: newest in /etc/numa/pkgcache; rollback on fail)
+                                (--variant runs an unsigned binary: test only)
+  upgrade [--no-backup] [file.apk]   stage + apk add + health (default: newest in /etc/numa/pkgcache; rollback on fail;
+                                refuses when the installed version has no cached copy unless --no-backup)
   rollback                      apk add the newest cached package that is not installed
   enable                        hand :53 to numa, health-check, install watchdog
   disable                       restore dnsmasq from the snapshot and verify it answers on :53
