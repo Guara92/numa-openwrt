@@ -439,21 +439,23 @@ cmd_stage() {
 cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     reexec upgrade "$@"
     lock_wait
-    _nobackup=0; _want=''; _apk=''; _dl=''
+    _nobackup=0; _vset=0; _want=''; _raw=''; _apk=''; _dl=''
     while [ $# -gt 0 ]; do
         case "$1" in
             --no-backup) _nobackup=1 ;;
             --version)
-                [ -n "${2:-}" ] || die "upgrade: --version needs a value"
-                _want=${2#v}; shift ;;
-            --version=*) _want=${1#--version=}; _want=${_want#v} ;;
+                [ $# -ge 2 ] || die "upgrade: --version needs a value"
+                _vset=1; _raw=$2; _want=${2#v}; shift ;;
+            --version=*) _vset=1; _raw=${1#--version=}; _want=${_raw#v} ;;
             -*) die "upgrade: unknown option $1" ;;
             *) [ -z "$_apk" ] || die "upgrade: one file at most"; _apk=$1 ;;
         esac
         shift
     done
-    [ -z "$_want" ] || [ -z "$_apk" ] || die "upgrade: give a file or --version, not both"
-    [ -z "$_want" ] || valid_version "$_want" || die "upgrade: '$_want' is not a version like 0.25.2-r3"
+    # An explicit --version is validated as given: an empty or invalid one must
+    # never fall through to the latest release.
+    [ "$_vset" = 0 ] || [ -z "$_apk" ] || die "upgrade: give a file or --version, not both"
+    [ "$_vset" = 0 ] || valid_version "$_want" || die "upgrade: '$_raw' is not a version like 0.25.2-r3"
 
     _ip=$(installed_pkg)
     _iv=${_ip#numa-}
@@ -491,13 +493,17 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     fi
 
     # Nothing has changed yet, so a failed download leaves the router as it was.
-    # The file stays in /tmp after a failed upgrade: `upgrade <file>` retries it.
+    # It goes to a temporary name first: a file already at the final name, such as
+    # a package copied by hand, survives a failed download. The file stays in
+    # /tmp after a failed upgrade: `upgrade <file>` retries it.
     if [ -n "$_ver" ]; then
         _url=$RELEASES/download/v$_ver/numa-$_ver.apk
         _apk=/tmp/numa-$_ver.apk
+        _part=/tmp/.numa-$_ver.apk.part
         log "downloading $_url"
-        fetch "$_url" "$_apk" \
+        fetch "$_url" "$_part" \
             || die "download failed: $_url (releases before 0.25.2-r2 have no apk)"
+        mv -f "$_part" "$_apk" || { rm -f "$_part"; die "could not move the download to $_apk"; }
         _dl=$_apk
     fi
     check_apk_name "$_apk"
@@ -507,15 +513,30 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     # numa is not restarted yet, so the running daemon is unaffected, but apk can
     # fail after it replaced files.
     apk add "$_apk" || die "apk add failed; the package state is unverified (apk list -I numa), numa still runs the old binary"
+    # The file name is not authenticated: a release asset can hold another signed
+    # version, an older one included, and apk installs that without complaint.
+    # Compare what apk installed with what was asked for before numa restarts,
+    # and put the previous version back if they differ.
+    if [ -n "$_ver" ]; then
+        _got=$(installed_pkg)
+        if [ "$_got" != "numa-$_ver" ]; then
+            log "ERROR: $_apk holds ${_got:-an unknown package}, not numa-$_ver; restoring the previous version (numa was not restarted)" >&2
+            [ -f "$_back" ] || die "no cached copy of the previous version to restore; installed: ${_got:-unknown}"
+            apk add "$_back" || die "restoring the previous version failed; installed: ${_got:-unknown}"
+            die "the release asset for $_ver holds ${_got:-an unknown package}; the previous version is back, $_apk is kept for inspection"
+        fi
+    fi
     # A daemon that never appears is a failed upgrade, not a reason to stop:
     # the new package is already installed and must be rolled back like any
     # other health failure, or the router is left without a resolver.
     if _pid=$(restart_numa); then
         if health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)"; then
             _np=$(installed_pkg)
-            cache_apk "$_apk" "${_np:+$_np.apk}" \
-                || log "WARN: could not cache $_apk in $PKGCACHE (disk full?); the next upgrade refuses without a cached copy of ${_np:-this version}" >&2
-            [ -z "$_dl" ] || rm -f "$_dl"
+            if cache_apk "$_apk" "${_np:+$_np.apk}"; then
+                [ -z "$_dl" ] || rm -f "$_dl"
+            else
+                log "WARN: could not cache $_apk in $PKGCACHE (disk full?); the next upgrade refuses without a cached copy of ${_np:-this version}${_dl:+; the download is kept at $_dl}" >&2
+            fi
             log "upgrade OK: ${_np:-unknown}"
             return 0
         fi

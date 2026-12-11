@@ -235,9 +235,12 @@ ssh root@router 'numa-ctl upgrade /tmp/numa-<version>.apk'
 ```
 
 Nothing changes until the download is complete, and `apk` checks the signature
-when `stage` extracts the package, so a bad or truncated download stops there. The
-file stays in `/tmp` after a failed upgrade: `numa-ctl upgrade /tmp/numa-<version>.apk`
-retries it without downloading again. The download is trusted no more than a file
+when `stage` extracts the package, so a bad or truncated download stops there. A
+signed package of another version under the requested name is caught after
+`apk add`, before numa restarts: the previous version is put back and `upgrade`
+exits non-zero. The file stays in `/tmp` after a failed upgrade, and after a
+failed cache copy: `numa-ctl upgrade /tmp/numa-<version>.apk` retries it without
+downloading again. The download is trusted no more than a file
 copied by hand: the key in `/etc/apk/keys/` decides.
 
 `upgrade` probes the upstreams, stages the new binary on `:5399` from the

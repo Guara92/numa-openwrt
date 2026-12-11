@@ -12,7 +12,8 @@ OpenWrt, other SoCs and other architectures.
 numa becomes the primary resolver on `:53`; dnsmasq stays for DHCP and local
 names on `:5354`. Cutover is per DHCP pool, so clients are unaffected until
 they renew. There is no apk repository, no index and no self-update: nothing on
-the router fetches from the internet unless you run `numa-ctl upgrade`.
+the router fetches from the internet by itself. `numa-ctl upgrade` and
+`numa-ctl stage --variant` download a release only when you run them.
 
 Build inputs and verified facts are in [docs/NOTES.md](docs/NOTES.md); the
 reasoning behind the shipped choices is in

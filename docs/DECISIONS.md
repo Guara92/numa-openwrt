@@ -135,6 +135,10 @@ file is `numa-<version>.apk`, and the compare is numeric. On the router: [TBD].
 - The signature proves a package is ours, not that it is newer. The default path
   refuses an equal or older release, but `--version` installs any signed release,
   including an old vulnerable one. That is the point of the option.
+- The file name of a release asset is not authenticated: a validly signed older
+  package can sit under a newer name, and `apk add` installs it. After `apk add`,
+  `numa-ctl` compares the installed version with the one it asked for and, if they
+  differ, puts the previous package back before numa restarts.
 - The GitHub `latest` pointer only chooses which version to fetch; it is never
   trusted for authenticity.
 - `upgrade` runs the installed script, so the feature is available from the
