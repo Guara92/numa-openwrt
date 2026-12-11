@@ -135,8 +135,11 @@ cache_apk() { # cache_apk FILE [NAME]
     _ca_name=${2:-${1##*/}}
     mkdir -p "$PKGCACHE"
     if ! [ "$1" -ef "$PKGCACHE/$_ca_name" ]; then
-        cp "$1" "$PKGCACHE/.$_ca_name.tmp"
-        mv -f "$PKGCACHE/.$_ca_name.tmp" "$PKGCACHE/$_ca_name"
+        # A full overlay leaves a partial .tmp that no listing or prune sees.
+        if ! { cp "$1" "$PKGCACHE/.$_ca_name.tmp" && mv -f "$PKGCACHE/.$_ca_name.tmp" "$PKGCACHE/$_ca_name"; }; then
+            rm -f "$PKGCACHE/.$_ca_name.tmp"
+            return 1
+        fi
     fi
     touch "$PKGCACHE/$_ca_name"
     list_apks | sed -n '3,$p' | while read -r f; do rm -f "$f"; done
@@ -429,7 +432,8 @@ cmd_upgrade() { # upgrade [--no-backup] [file.apk]
     if _pid=$(restart_numa); then
         if health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)"; then
             _np=$(installed_pkg)
-            cache_apk "$_apk" "${_np:+$_np.apk}"
+            cache_apk "$_apk" "${_np:+$_np.apk}" \
+                || log "WARN: could not cache $_apk in $PKGCACHE (disk full?); the next upgrade refuses without a cached copy of ${_np:-this version}" >&2
             log "upgrade OK: ${_np:-unknown}"
             return 0
         fi

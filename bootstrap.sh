@@ -14,6 +14,7 @@ set -eu
 KEYDIR=/etc/apk/keys
 STATE_DIR=/etc/numa/state
 PKGCACHE=/etc/numa/pkgcache
+PENDING=$STATE_DIR/repair.pending
 
 log() { logger -t numa-bootstrap "$*" 2>/dev/null || true; echo "bootstrap: $*"; }
 die() { echo "bootstrap: ERROR: $*" >&2; exit 1; }
@@ -44,16 +45,19 @@ restore_opt() { # restore_opt KEY: set or delete one option from the snapshot
 
 repair_dnsmasq() {
     port=$(uci -q get dhcp.@dnsmasq[0].port || true)
-    # A kept snapshot means an earlier repair or disable did not finish: the port
-    # may already be back while dnsmasq is still down, so retry the restart and
-    # the probe.
-    if [ "$port" != 5354 ] && [ ! -f "$STATE_DIR/dnsmasq.orig" ]; then
+    # A kept snapshot or a pending marker means an earlier repair or disable did
+    # not finish: the port may already be back while dnsmasq is still down, so
+    # retry the restart and the probe.
+    if [ "$port" != 5354 ] && [ ! -f "$STATE_DIR/dnsmasq.orig" ] && [ ! -f "$PENDING" ]; then
         log "repair: dnsmasq port is ${port:-53}; nothing to do"
         return 0
     fi
     if [ -f "$STATE_DIR/dnsmasq.orig" ]; then
         for k in port noresolv localuse; do restore_opt "$k"; done
     else
+        # No snapshot to keep the retry alive, so the marker does.
+        mkdir -p "$STATE_DIR"
+        : > "$PENDING"
         uci -q delete dhcp.@dnsmasq[0].port || true
         noresolv=$(uci -q get dhcp.@dnsmasq[0].noresolv || true)
         servers=$(uci -q get dhcp.@dnsmasq[0].server || true)
@@ -71,7 +75,7 @@ repair_dnsmasq() {
         r=$(dig +short +time=2 +tries=1 -p 53 @127.0.0.1 example.com A 2>/dev/null | head -n1)
         case "$r" in
             ""|*[!0-9.]*) ;;
-            *) rm -f "$STATE_DIR/dnsmasq.orig"; log "repair: dnsmasq answers on :53"; return 0 ;;
+            *) rm -f "$STATE_DIR/dnsmasq.orig" "$PENDING"; log "repair: dnsmasq answers on :53"; return 0 ;;
         esac
         i=$((i + 1)); sleep 1
     done
@@ -110,8 +114,10 @@ mkdir -p "$PKGCACHE"
 pkg=$(apk list -I numa 2>/dev/null | awk 'NR == 1 { print $1 }')
 name=${pkg:+$pkg.apk}
 name=${name:-${apk##*/}}
-cp "$apk" "$PKGCACHE/.$name.tmp"
-mv -f "$PKGCACHE/.$name.tmp" "$PKGCACHE/$name"
+if ! { cp "$apk" "$PKGCACHE/.$name.tmp" && mv -f "$PKGCACHE/.$name.tmp" "$PKGCACHE/$name"; }; then
+    rm -f "$PKGCACHE/.$name.tmp"
+    die "installed ${name%.apk} but could not cache it in $PKGCACHE (disk full?); upgrade will refuse until it is there"
+fi
 touch "$PKGCACHE/$name"
 # shellcheck disable=SC2012
 ls -t "$PKGCACHE"/numa-*.apk | sed -n '3,$p' | while read -r f; do rm -f "$f"; done

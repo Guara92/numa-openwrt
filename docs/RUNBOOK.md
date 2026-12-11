@@ -175,8 +175,11 @@ sh /tmp/bootstrap.sh --repair /tmp/numa-openwrt.pem /tmp/numa-<version>.apk
 With `state/dnsmasq.orig` present it restores exactly what the snapshot holds.
 Without it, it deletes `port`, and deletes `noresolv` only when dnsmasq has no
 `server=` entries. A repair that stopped before dnsmasq answered keeps the
-snapshot, and running `--repair` again retries the restart and the check. By
-hand, the same fix is:
+snapshot, or a `state/repair.pending` marker when there was none, and running
+`--repair` again retries the restart and the check. With the snapshot, use
+`--repair` and not the commands below: they leave `noresolv=1` in place next to
+explicit `server=` entries, and the snapshot holds the original value. Without
+`state/dnsmasq.orig`, the same fix by hand is:
 
 ```sh
 uci -q delete dhcp.@dnsmasq[0].port
