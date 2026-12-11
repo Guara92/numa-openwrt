@@ -65,16 +65,23 @@ http_get() {
 # procd starts and restarts asynchronously: health() would otherwise read an
 # empty or stale pid and call a healthy daemon dead. After a restart the old
 # daemon can still be listed for a moment, so the caller passes its pid and only
-# a different, live pid counts.
+# a different, live pid counts. A restart also starts the new instance while the
+# old one still holds :53: it exits at once and procd starts another, so a pid
+# that is alive now can be gone a moment later. A pid counts only when it is
+# alive on two samples one second apart.
 wait_pid() { # wait_pid [old-pid] [tries]
-    _i=0
+    _i=0; _wp_prev=
     while [ "$_i" -lt "${2:-20}" ]; do
+        _wp_cur=
         for _p in $(pidof numa 2>/dev/null || true); do
             if [ "$_p" != "${1:-}" ] && kill -0 "$_p" 2>/dev/null; then
-                printf '%s' "$_p"
-                return 0
+                case " $_wp_prev " in
+                    *" $_p "*) printf '%s' "$_p"; return 0 ;;
+                esac
+                _wp_cur="$_wp_cur $_p"
             fi
         done
+        _wp_prev=$_wp_cur
         _i=$((_i + 1)); sleep 1
     done
     return 1

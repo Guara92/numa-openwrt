@@ -190,6 +190,12 @@ that now apply:
   returns before the old daemon has exited, and the first `pidof` hit used to be
   that old daemon: an upgrade to 0.25.2 rolled back a healthy daemon on 2026-11-18.
   `restart_numa` wraps restart and wait for `upgrade` and both rollback paths.
+  On 25.12 (procd) a restart also starts the new instance while the old one
+  still holds `:53`; it exits at once and procd starts another, so the first
+  live pid can be gone a moment later (2026-12-11: pids 22104 and 22133 died,
+  22154 stayed, and `upgrade` rolled back a healthy daemon). `wait_pid` therefore
+  accepts a pid only when it is alive on two samples one second apart. DNS was
+  not interrupted: the old daemon serves until it exits.
 - The watchdog does nothing but a local `dig` on `127.0.0.1:53`. Its cron line
   is guarded by `[ -x /usr/sbin/numa-ctl ]`, so it stays silent after removal.
 
