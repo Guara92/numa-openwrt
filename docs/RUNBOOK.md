@@ -214,7 +214,7 @@ Afterwards:
 
 ```sh
 numa-ctl upgrade                           # latest release, only if newer than the installed one
-numa-ctl upgrade --version 0.25.2-r2       # that release: newer, older or the same
+numa-ctl upgrade --version 0.25.2-r2       # that release, newer or older
 numa-ctl upgrade /tmp/numa-<version>.apk   # a file you copied over
 ```
 
@@ -223,7 +223,8 @@ With no argument, `upgrade` asks GitHub which release is the latest (the
 If the installed version is the same or newer it says so and exits 0 without
 changing anything. Otherwise it downloads `numa-<version>.apk` to `/tmp`.
 `--version` skips that comparison and installs exactly that release, including an
-older one or the one already installed. Releases before `0.25.2-r2` have no apk.
+older one. Naming the installed version stops with "already installed": apk cannot
+reinstall an installed package from a file. Releases before `0.25.2-r2` have no apk.
 
 The download needs DNS, which numa serves: with numa unhealthy, copy the file from a
 PC instead.

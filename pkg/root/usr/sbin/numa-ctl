@@ -460,6 +460,14 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     _ip=$(installed_pkg)
     _iv=${_ip#numa-}
 
+    # apk cannot reinstall an installed package from a file: `apk add` has no
+    # reinstall option and installs nothing when the package is already there. A
+    # request for the installed version would restart numa on the files it has.
+    if [ "$_vset" = 1 ] && [ -n "$_iv" ] && [ "$_want" = "$_iv" ]; then
+        log "numa $_iv is already installed; nothing to do"
+        return 0
+    fi
+
     # Without a file or a version, install the latest release when it is newer.
     # A named version is installed as asked, older ones too.
     _ver=$_want
@@ -513,6 +521,10 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     # numa is not restarted yet, so the running daemon is unaffected, but apk can
     # fail after it replaced files.
     apk add "$_apk" || die "apk add failed; the package state is unverified (apk list -I numa), numa still runs the old binary"
+    # Restarting without the binary would stop a working resolver and the
+    # watchdog, which needs it too, could not fail open.
+    [ -x /usr/sbin/numa ] \
+        || die "/usr/sbin/numa is missing after apk add (apk does not reinstall an identical package); numa was not restarted and keeps running"
     # The file name is not authenticated: a release asset can hold another signed
     # version, an older one included, and apk installs that without complaint.
     # Compare what apk installed with what was asked for before numa restarts,

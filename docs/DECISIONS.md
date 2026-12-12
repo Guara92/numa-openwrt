@@ -139,6 +139,11 @@ file is `numa-<version>.apk`, and the compare is numeric. On the router: [TBD].
   package can sit under a newer name, and `apk add` installs it. After `apk add`,
   `numa-ctl` compares the installed version with the one it asked for and, if they
   differ, puts the previous package back before numa restarts.
+- apk 3.0.5 cannot reinstall an installed package from a file: `apk add` has no
+  reinstall option and installs nothing when the package is already there, and
+  `apk fix --reinstall` takes names and skips a package it cannot find in a
+  repository or cache. Naming the installed version therefore stops, and `upgrade`
+  refuses to restart numa when `/usr/sbin/numa` is missing after `apk add`.
 - The GitHub `latest` pointer only chooses which version to fetch; it is never
   trusted for authenticity.
 - `upgrade` runs the installed script, so the feature is available from the
