@@ -267,19 +267,23 @@ numa-ctl rollback       # apk add the newest cached package that is not installe
 After a second `rollback` you are back on the newer version: the cache is two
 files and the command swaps to the one that is not installed.
 
-Both commands run the `numa-ctl` that is installed now. `v0.25.2-r2` has a restart
-race that can report a healthy numa as dead (H1) and make `upgrade` roll back. To
-leave r2, run the script from the new release once, from `/tmp`. The signed package
-carries it (it is also `pkg/root/usr/sbin/numa-ctl` in the release tag):
+Both commands run the `numa-ctl` that is installed now, and the scripts before
+`v0.25.2-r4` have two faults. `r2` has a restart race that can report a healthy numa
+as dead (H1) and make `upgrade` roll back. `r2` and `r3` call a plain `apk add`,
+which first refreshes repository indexes older than 4 hours and stalls on this
+router; a bare `upgrade` in them installs the newest cached package instead of
+downloading. To leave r2 or r3, run the script from the new release once, from
+`/tmp`. The signed package carries it (it is also `pkg/root/usr/sbin/numa-ctl` in
+the release tag); a bare `upgrade` from it downloads the latest release:
 
 ```sh
 mkdir /tmp/new && apk extract --destination /tmp/new /tmp/numa-<version>.apk
-sh /tmp/new/usr/sbin/numa-ctl upgrade /tmp/numa-<version>.apk
+sh /tmp/new/usr/sbin/numa-ctl upgrade            # or: ... upgrade /tmp/numa-<version>.apk
 ```
 
-A rollback to r2 reinstalls the race, so the command that follows it can fail its
-health check with the package installed and numa running: check `numa-ctl status`
-before assuming a failure.
+A rollback to r2 or r3 reinstalls that script, so run the command that follows it
+from `/tmp/new` too. With the r2 script a health check can fail with the package
+installed and numa running: check `numa-ctl status` before assuming a failure.
 
 `apk --no-network add /tmp/numa-<version>.apk` alone also works and runs none of
 the checks. It does not fill the cache either, so the next `upgrade` refuses until the
