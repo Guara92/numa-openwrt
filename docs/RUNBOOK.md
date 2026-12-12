@@ -74,9 +74,11 @@ Nothing starts numa at install time.
 
   Rotating the key means provisioning the new public half by hand, with the
   router at hand.
-- `apk add /tmp/numa-<version>.apk` verifies the signature against
-  `/etc/apk/keys/` and installs, upgrades or downgrades, with no flags.
-  `apk del numa` removes it. `apk list -I numa` shows what is installed.
+- `apk --no-network add /tmp/numa-<version>.apk` verifies the signature against
+  `/etc/apk/keys/` and installs, upgrades or downgrades. Keep `--no-network`: a
+  plain `apk add` first refreshes every repository index older than 4 hours, and the
+  router cannot fetch GL's repositories, so it warns and stalls. `apk del numa`
+  removes it. `apk list -I numa` shows what is installed.
 - A removal runs `pre-deinstall`, which runs `numa-ctl disable` and drops the
   watchdog cron line. apk removes the package even if that script fails, so
   check `numa-ctl status` before removing, and `dig @127.0.0.1 example.com`
@@ -279,8 +281,8 @@ A rollback to r2 reinstalls the race, so the command that follows it can fail it
 health check with the package installed and numa running: check `numa-ctl status`
 before assuming a failure.
 
-`apk add /tmp/numa-<version>.apk` alone also works and runs none of the checks.
-It does not fill the cache either, so the next `upgrade` refuses until the
+`apk --no-network add /tmp/numa-<version>.apk` alone also works and runs none of
+the checks. It does not fill the cache either, so the next `upgrade` refuses until the
 installed version's `.apk` is in `/etc/numa/pkgcache/`.
 `stage` runs the candidate on `:5399` with a copy of the live state, so a bad
 binary never touches `:53`.

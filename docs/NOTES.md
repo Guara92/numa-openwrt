@@ -42,8 +42,15 @@ the real apk-tools 3.0.5 built from the pin.
 | `apk list -I` line | `busybox-1.37.0-r6 aarch64_cortex-a53 {feeds/base/utils/busybox} (GPL-2.0) [installed]` |
 
 - `apk add <file>` verifies the signature against `/etc/apk/keys/` and upgrades,
-  downgrades or replaces as needed, with no flags. A failing `pre-deinstall`
-  still lets the package be removed.
+  downgrades or replaces as needed. A failing `pre-deinstall` still lets the
+  package be removed.
+- `apk add` is a write command, so apk first refreshes every remote repository
+  index older than 4 hours (`cache_max_age`, apk-tools 3.0.5) unless it gets
+  `--no-network`. The router has GL's repositories configured and its `wget`
+  failed on them on 2026-12-12 (`Failed to send request: Operation not permitted`,
+  then a stall of the install). The indexes in `/var/cache/apk` dated from the
+  `bootstrap.sh` run 25 hours earlier. `numa-ctl` and `bootstrap.sh` therefore call
+  `apk --no-network add`, which is also what `--repair` needs with no resolver.
 - `apk extract --destination <dir> <file>` is how `numa-ctl stage --apk` reads
   the binary. The destination must already exist; `--root` is not an `extract`
   option in 3.0.5.

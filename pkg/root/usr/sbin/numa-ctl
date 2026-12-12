@@ -520,7 +520,7 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
     cmd_stage --apk "$_apk" || die "staged binary failed health; aborting upgrade"
     # numa is not restarted yet, so the running daemon is unaffected, but apk can
     # fail after it replaced files.
-    apk add "$_apk" || die "apk add failed; the package state is unverified (apk list -I numa), numa still runs the old binary"
+    apk --no-network add "$_apk" || die "apk add failed; the package state is unverified (apk list -I numa), numa still runs the old binary"
     # Restarting without the binary would stop a working resolver and the
     # watchdog, which needs it too, could not fail open.
     [ -x /usr/sbin/numa ] \
@@ -534,7 +534,7 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
         if [ "$_got" != "numa-$_ver" ]; then
             log "ERROR: $_apk holds ${_got:-an unknown package}, not numa-$_ver; restoring the previous version (numa was not restarted)" >&2
             [ -f "$_back" ] || die "no cached copy of the previous version to restore; installed: ${_got:-unknown}"
-            apk add "$_back" || die "restoring the previous version failed; installed: ${_got:-unknown}"
+            apk --no-network add "$_back" || die "restoring the previous version failed; installed: ${_got:-unknown}"
             die "the release asset for $_ver holds ${_got:-an unknown package}; the previous version is back, $_apk is kept for inspection"
         fi
     fi
@@ -557,7 +557,7 @@ cmd_upgrade() { # upgrade [--no-backup] [--version VERSION | file.apk]
         log "numa did not come back after the upgrade; rolling back"
     fi
     [ -f "$_back" ] || die "no cached copy of the previous version to roll back to"
-    apk add "$_back" || die "rollback install failed"
+    apk --no-network add "$_back" || die "rollback install failed"
     _pid=$(restart_numa) || die "numa did not come back after the rollback"
     health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)" || die "rollback still unhealthy"
     exit 1
@@ -575,7 +575,7 @@ cmd_rollback() {
         break
     done
     [ -n "$_prev" ] || die "no previous apk in $PKGCACHE"
-    apk add "$_prev" || die "rollback install failed"
+    apk --no-network add "$_prev" || die "rollback install failed"
     _pid=$(restart_numa) || die "numa did not come back after the rollback"
     health "$_pid" "$(lan_v4)" "$(ula_addr)" 53 "$(api_port)" || exit 1
     log "rollback OK: $(installed_pkg)"
