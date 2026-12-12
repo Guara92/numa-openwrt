@@ -115,7 +115,7 @@ mkdir -p "$KEYDIR"
 [ "$pem" -ef "$KEYDIR/numa-openwrt.pem" ] || cp "$pem" "$KEYDIR/numa-openwrt.pem"
 chmod 0644 "$KEYDIR/numa-openwrt.pem"
 
-apk add "$apk" || die "apk add failed"
+apk --no-network add "$apk" || die "apk add failed"
 
 # numa-ctl rollback and upgrade work from this cache; keep the two newest. The
 # file is cached under the package identity apk reports, which upgrade looks up;

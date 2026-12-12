@@ -74,9 +74,11 @@ Nothing starts numa at install time.
 
   Rotating the key means provisioning the new public half by hand, with the
   router at hand.
-- `apk add /tmp/numa-<version>.apk` verifies the signature against
-  `/etc/apk/keys/` and installs, upgrades or downgrades, with no flags.
-  `apk del numa` removes it. `apk list -I numa` shows what is installed.
+- `apk --no-network add /tmp/numa-<version>.apk` verifies the signature against
+  `/etc/apk/keys/` and installs, upgrades or downgrades. Keep `--no-network`: a
+  plain `apk add` first refreshes every repository index older than 4 hours, and the
+  router cannot fetch GL's repositories, so it warns and stalls. `apk del numa`
+  removes it. `apk list -I numa` shows what is installed.
 - A removal runs `pre-deinstall`, which runs `numa-ctl disable` and drops the
   watchdog cron line. apk removes the package even if that script fails, so
   check `numa-ctl status` before removing, and `dig @127.0.0.1 example.com`
@@ -212,8 +214,22 @@ Afterwards:
 
 ## Upgrade and rollback (no firmware change)
 
-Download `numa-<version>.apk` and its `.sha256` on a PC, check it, copy it over
-and run:
+```sh
+numa-ctl upgrade                           # latest release, only if newer than the installed one
+numa-ctl upgrade --version 0.25.2-r2       # that release, newer or older
+numa-ctl upgrade /tmp/numa-<version>.apk   # a file you copied over
+```
+
+With no argument, `upgrade` asks GitHub which release is the latest (the
+`/releases/latest` redirect) and compares it with the installed version as numbers.
+If the installed version is the same or newer it says so and exits 0 without
+changing anything. Otherwise it downloads `numa-<version>.apk` to `/tmp`.
+`--version` skips that comparison and installs exactly that release, including an
+older one. Naming the installed version stops with "already installed": apk cannot
+reinstall an installed package from a file. Releases before `0.25.2-r2` have no apk.
+
+The download needs DNS, which numa serves: with numa unhealthy, copy the file from a
+PC instead.
 
 ```sh
 sha256sum -c numa-<version>.apk.sha256
@@ -221,12 +237,22 @@ scp -O numa-<version>.apk root@router:/tmp/
 ssh root@router 'numa-ctl upgrade /tmp/numa-<version>.apk'
 ```
 
+Nothing changes until the download is complete, and `apk` checks the signature
+when `stage` extracts the package, so a bad or truncated download stops there. A
+signed package of another version under the requested name is caught after
+`apk add`, before numa restarts: the previous version is put back and `upgrade`
+exits non-zero. The file stays in `/tmp` after a failed upgrade, and after a
+failed cache copy: `numa-ctl upgrade /tmp/numa-<version>.apk` retries it without
+downloading again. The download is trusted no more than a file
+copied by hand: the key in `/etc/apk/keys/` decides.
+
 `upgrade` probes the upstreams, stages the new binary on `:5399` from the
 package, runs `apk add`, restarts numa and runs the health suite. On a failure
 it reinstalls the cached copy of the version it replaced, and exits non-zero. On
 success it caches the new file under the installed package's name
 (`numa-<version>.apk`), whatever the file was called; the cache keeps the two
-newest. `upgrade` with no file installs the newest cached one.
+newest. A bare `upgrade` no longer installs the newest cached package: use
+`rollback`, or `upgrade /etc/numa/pkgcache/numa-<version>.apk`.
 
 `upgrade` refuses to start when the installed version has no copy in the cache,
 because a failed upgrade could not be rolled back. Copy that version's signed
@@ -255,8 +281,8 @@ A rollback to r2 reinstalls the race, so the command that follows it can fail it
 health check with the package installed and numa running: check `numa-ctl status`
 before assuming a failure.
 
-`apk add /tmp/numa-<version>.apk` alone also works and runs none of the checks.
-It does not fill the cache either, so the next `upgrade` refuses until the
+`apk --no-network add /tmp/numa-<version>.apk` alone also works and runs none of
+the checks. It does not fill the cache either, so the next `upgrade` refuses until the
 installed version's `.apk` is in `/etc/numa/pkgcache/`.
 `stage` runs the candidate on `:5399` with a copy of the live state, so a bad
 binary never touches `:53`.
@@ -265,15 +291,17 @@ The files the package installs under `/etc/numa/` (`allow.txt`,
 `canary-block.txt`, `numa.toml.example`) are config files. If you edited one, an
 upgrade or a rollback leaves your version in place and writes the packaged one
 beside it as `<file>.apk-new`; an edited `/usr/sbin/numa-ctl` is replaced. After a rollback an
-old binary can therefore run against a newer config. Compare by hand:
+old binary can therefore run against a newer config. Compare by hand (the router
+has no `diff`):
 
 ```sh
 find /etc -name '*.apk-new'
-diff -u /etc/numa/allow.txt /etc/numa/allow.txt.apk-new
+cmp /etc/numa/allow.txt /etc/numa/allow.txt.apk-new
 ```
 
-Upgrades are manual and nothing reports a stale package. `numa-ctl status`
-prints the installed `package:` line; compare it with the latest release.
+Nothing checks for a newer release on its own, and there is no dry run:
+`numa-ctl upgrade` installs the latest release when it is newer. `numa-ctl status`
+prints the installed `package:` line.
 
 ## Watchdog
 

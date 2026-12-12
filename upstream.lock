@@ -13,5 +13,5 @@ source = "upstream"
 
 [build]
 publish = "generic"                        # variant packaged in the apk; "cortex-a73" is also built
-rev     = 3                                # apk version <upstream>-r<rev>; release tag v<upstream>-r<rev>
+rev     = 4                                # apk version <upstream>-r<rev>; release tag v<upstream>-r<rev>
 describe = "v0.25.2-0-ge966c06"            # expected `git describe` of the tag; mismatch warns

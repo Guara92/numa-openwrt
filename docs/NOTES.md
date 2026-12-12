@@ -42,8 +42,15 @@ the real apk-tools 3.0.5 built from the pin.
 | `apk list -I` line | `busybox-1.37.0-r6 aarch64_cortex-a53 {feeds/base/utils/busybox} (GPL-2.0) [installed]` |
 
 - `apk add <file>` verifies the signature against `/etc/apk/keys/` and upgrades,
-  downgrades or replaces as needed, with no flags. A failing `pre-deinstall`
-  still lets the package be removed.
+  downgrades or replaces as needed. A failing `pre-deinstall` still lets the
+  package be removed.
+- `apk add` is a write command, so apk first refreshes every remote repository
+  index older than 4 hours (`cache_max_age`, apk-tools 3.0.5) unless it gets
+  `--no-network`. The router has GL's repositories configured and its `wget`
+  failed on them on 2026-12-12 (`Failed to send request: Operation not permitted`,
+  then a stall of the install). The indexes in `/var/cache/apk` dated from the
+  `bootstrap.sh` run 25 hours earlier. `numa-ctl` and `bootstrap.sh` therefore call
+  `apk --no-network add`, which is also what `--repair` needs with no resolver.
 - `apk extract --destination <dir> <file>` is how `numa-ctl stage --apk` reads
   the binary. The destination must already exist; `--root` is not an `extract`
   option in 3.0.5.
@@ -383,7 +390,7 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   firewall is the shipped setting. Thread/Matter behaviour, not to be disabled.
 - The API token and the loopback exemption rules are in the README.
 
-## Verified on the device (2026-12-11, `v0.25.2-r2` and `-r3`, firmware 4.11.0)
+## Verified on the device (2026-12-11 and 2026-12-12, `v0.25.2-r2` and `-r3`, firmware 4.11.0)
 
 - Install with `bootstrap.sh`: `apk add` accepted the package against the
   provisioned key and ran `post-install`. `apk list -I numa` prints
@@ -414,6 +421,20 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   (`git show v0.25.2-r3:pkg/root/usr/sbin/numa-ctl`), and a rollback to r2 puts the
   race back: the next `rollback` (r2 to r3) installed r3 and then failed H1 although
   numa was healthy.
+- The download path of `numa-ctl upgrade` (2026-12-12, r3 installed), with the script
+  of PR #58 run from `/tmp`. With the router's `curl` and BusyBox awk,
+  `latest_version` returned `0.25.2-r3`, the compare gave `gt eq lt lt gt`, and a
+  download of the r3 apk matched the release's sha256 and the cached copy. A bare
+  `upgrade` printed "up to date"; `--version 0.25.2-r3` printed "already installed";
+  `--version=`, `v` and `latest` were refused; `--version 0.25.2-r1` gave 404 and
+  left an existing `/tmp/numa-0.25.2-r1.apk` alone and no `.part` file. An r2
+  package served as an "r4" asset was installed by `apk`, detected (`holds
+  numa-0.25.2-r2, not numa-0.25.2-r4`) and replaced by r3 before any restart; the
+  numa pid did not change. `upgrade --version 0.25.2-r2` (a downgrade) and a bare
+  `upgrade` back to r3 each downloaded, passed health and ended in `upgrade OK`.
+  The last runs had `/var/cache/apk` indexes 25 hours old and did not stall,
+  because `numa-ctl` calls `apk --no-network add` (see the `apk add` note under
+  "Target and package format").
 
 ## Open / to verify on device
 
@@ -423,6 +444,10 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   was already cut over on 2026-10-05, and a second `cutover lan` would overwrite its
   saved state), `bootstrap.sh --repair` after a real flash, and the `pre-deinstall`
   hook (`apk del numa`).
+- Not run on the router: the guard that stops `upgrade` when `/usr/sbin/numa` is
+  missing after `apk add`, and the `--no-network` change in `bootstrap.sh` (both
+  only with stubs; the guard would take DNS down if it failed), and an upgrade to a
+  release newer than `v0.25.2-r3`.
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
   list; the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
   the RUNBOOK hard rules); `/etc/init.d/numa` is not asserted as a protected

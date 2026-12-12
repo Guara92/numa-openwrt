@@ -110,3 +110,48 @@ is asked first.
 **Reopens when.** Quad9 stops answering for this line (the pre-flight probe and
 `status` report it), or a measured p99 from the router justifies changing the
 order.
+
+## 4. `numa-ctl upgrade` downloads the release when asked
+
+**Decision.** `numa-ctl upgrade` with no argument downloads the latest release
+and installs it only if it is newer than the installed package; otherwise it
+stops with exit 0. `--version V` installs that release, older ones included. A file
+argument still works. Nothing runs by itself: there is no cron job and no check
+command.
+
+**Evidence.** From a workstation on 2026-12-11, against the real repository:
+`curl -sIL .../releases/latest` ends at `.../releases/tag/v0.25.2-r3`;
+`.../releases/download/v0.25.2-r3/numa-0.25.2-r3.apk` returns the 4 771 092 byte
+file whose sha256 equals the release's `.sha256`; the ipk-era `v0.25.2-r1` and an
+unknown tag return 404, and `fetch` leaves no partial file. The router has `curl`
+8.6.0 (`uclient-fetch` cannot download from `github.com` on this firmware, see
+NOTES). The version is `<upstream>-r<rev>`, the release tag is `v` plus that, the
+file is `numa-<version>.apk`, and the compare is numeric. On the router: [TBD].
+
+**Cost.**
+- The download needs working DNS, which numa serves. With numa unhealthy the file
+  route is the only one. Nothing is changed before the download completes and
+  `stage` has verified the signature.
+- The signature proves a package is ours, not that it is newer. The default path
+  refuses an equal or older release, but `--version` installs any signed release,
+  including an old vulnerable one. That is the point of the option.
+- The file name of a release asset is not authenticated: a validly signed older
+  package can sit under a newer name, and `apk add` installs it. After `apk add`,
+  `numa-ctl` compares the installed version with the one it asked for and, if they
+  differ, puts the previous package back before numa restarts.
+- apk 3.0.5 cannot reinstall an installed package from a file: `apk add` has no
+  reinstall option and installs nothing when the package is already there, and
+  `apk fix --reinstall` takes names and skips a package it cannot find in a
+  repository or cache. Naming the installed version therefore stops, and `upgrade`
+  refuses to restart numa when `/usr/sbin/numa` is missing after `apk add`.
+- The GitHub `latest` pointer only chooses which version to fetch; it is never
+  trusted for authenticity.
+- `upgrade` runs the installed script, so the feature is available from the
+  release that ships it.
+
+**Rejected.** The GitHub API (60 requests an hour unauthenticated, JSON parsing for
+one field), checking the `.sha256` (the apk signature already covers integrity),
+and any scheduled check.
+
+**Reopens when.** GitHub stops redirecting `/releases/latest` to the tag, or the tag
+and asset naming changes.
