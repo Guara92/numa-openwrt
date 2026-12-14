@@ -7,14 +7,15 @@ the shipped choices is in `docs/DECISIONS.md`; procedures are in
 
 ## Pins
 
-- upstream tag `v0.25.2` -> commit `e966c0658eb65211429a29b01d194e7c68d517c1`
-  (re-verified 2026-11-18).
-- mimalloc comes from upstream: v0.25.2 depends on `mimalloc 0.1.52` and
+- upstream tag `v0.25.3` -> commit `6f3092a4f0c87c1f1320325604218b37cbbb1c85`
+  (re-verified 2026-12-14).
+- mimalloc comes from upstream: v0.25.3 depends on `mimalloc 0.1.52` and
   `libmimalloc-sys 0.1.49` under `cfg(target_env = "musl")`, so this repo applies
   no patch. `cargo tree --target aarch64-unknown-linux-musl` lists both; the gnu
   target lists neither.
-- rust pinned `1.100.0`. v0.25.2 has no `rust-version` and builds on it.
-- `-C target-cpu=cortex-a73` target features (rustc 1.100.0,
+- rust pinned `1.100.1`. v0.25.3 has no `rust-version` and builds on it. 1.100.1
+  only reverts an unstable const `Iterator` change from 1.100.0.
+- `-C target-cpu=cortex-a73` target features (rustc 1.100.1,
   `aarch64-unknown-linux-musl`): `aes crc neon pmuv3 sha2` (+ `crt-static`),
   mapped to cpuinfo `aes pmull crc32 asimd sha1 sha2`. `pmuv3` and `crt-static`
   are in `scripts/check-features.sh` IGNORE (PMU baseline and linkage, not
@@ -252,6 +253,22 @@ Checked against each tag's source and published binary.
 - REFUSED is retried on the next upstream and returned only when all refuse.
 - A `search local` line in `/etc/resolv.conf` no longer becomes a forwarding rule.
   The `gen-config` forwarding block is unaffected.
+
+**v0.25.3 (2026-12-13)**
+
+- One config key added: `[blocking] exclude` (client IPs and CIDRs whose queries skip
+  the blocklists, loopback included; `[[client_policy]]` still applies). Neither
+  shipped config sets it. Never put loopback in it: health check H4 queries
+  `blocked.numa-ctl.internal` from `127.0.0.1` and expects `0.0.0.0`.
+- `[dnssec]` is a no-op here (forward mode), so the strict-mode fixes (GHSA-4p56) do
+  not apply.
+- UDP answers stop at 1232 bytes; larger ones set TC and the client retries over TCP.
+  Check that TCP/53 reaches the LAN.
+- Queries to DoH upstreams are padded to a multiple of 128 bytes (RFC 8467).
+- Answers from numa's own zones (the canary) carry AA. No `numa-ctl` check reads flags.
+- Zones accept SRV records (`priority weight port target`). Unused here.
+- Checked from upstream sources, not measured on the device: [TBD: idle RSS and
+  binary size of `v0.25.3-r1`; the smoke leg gates RSS at 20 480 kB].
 
 **v0.25.2 (2026-11-18)**
 
