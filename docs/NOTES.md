@@ -390,7 +390,7 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   firewall is the shipped setting. Thread/Matter behaviour, not to be disabled.
 - The API token and the loopback exemption rules are in the README.
 
-## Verified on the device (2026-12-11 and 2026-12-12, `v0.25.2-r2` and `-r3`, firmware 4.11.0)
+## Verified on the device (2026-12-11 and 2026-12-12, `v0.25.2-r2` to `-r4`, firmware 4.11.0)
 
 - Install with `bootstrap.sh`: `apk add` accepted the package against the
   provisioned key and ran `post-install`. `apk list -I numa` prints
@@ -435,6 +435,16 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   The last runs had `/var/cache/apk` indexes 25 hours old and did not stall,
   because `numa-ctl` calls `apk --no-network add` (see the `apk add` note under
   "Target and package format").
+- Release `v0.25.2-r4` (2026-12-12), r3 installed, the apk indexes still stale. The
+  installed `/usr/sbin/numa-ctl` was byte-identical to the one in the tag
+  (sha256 `27090026...3658`) after the upgrade, so the signed package carries the
+  tag's script. Run from the extracted package, a bare `upgrade` found r4 newer than
+  r3, downloaded it and ended in `upgrade OK` (`Upgrading numa (0.25.2-r3 ->
+  0.25.2-r4)`); the cache then held r3 and r4. The installed script printed "up to
+  date", and `--version 0.25.2-r4` printed "already installed". `numa-ctl rollback`
+  (installed r4 script) downgraded to r3, and a second `rollback`, run from the
+  extracted r4 script, returned to r4; neither stalled. The `dig` loop on the PC
+  showed two failed probes across the three restarts.
 
 ## Open / to verify on device
 
@@ -446,8 +456,7 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   hook (`apk del numa`).
 - Not run on the router: the guard that stops `upgrade` when `/usr/sbin/numa` is
   missing after `apk add`, and the `--no-network` change in `bootstrap.sh` (both
-  only with stubs; the guard would take DNS down if it failed), and an upgrade to a
-  release newer than `v0.25.2-r3`.
+  only with stubs; the guard would take DNS down if it failed).
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
   list; the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
   the RUNBOOK hard rules); `/etc/init.d/numa` is not asserted as a protected
