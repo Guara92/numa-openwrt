@@ -277,17 +277,21 @@ downloading. To leave r2 or r3, run the script from the new release once, from
 the release tag); a bare `upgrade` from it downloads the latest release:
 
 ```sh
-rm -rf /tmp/new && mkdir /tmp/new && apk extract --destination /tmp/new /tmp/numa-<version>.apk && sh /tmp/new/usr/sbin/numa-ctl upgrade
+d=$(mktemp -d /tmp/numa-new.XXXXXX) && apk extract --destination "$d" /tmp/numa-<version>.apk && sh "$d/usr/sbin/numa-ctl" upgrade
 ```
 
 To install the package you copied instead, end with
-`upgrade /tmp/numa-<version>.apk`. The chain removes `/tmp/new` first and stops at
-the first failure: a leftover `/tmp/new` from an older release holds an old script,
-and its bare `upgrade` installs the newest cached package instead of downloading.
+`upgrade /tmp/numa-<version>.apk`. Each run extracts into a fresh directory and the
+chain stops at the first failure, so it deletes nothing and never runs a leftover
+script: an old script in a reused directory would run its bare `upgrade`, which
+installs the newest cached package instead of downloading. `/tmp` is cleared at
+reboot; `rm -rf "$d"` removes the directory sooner.
 
 A rollback to r2 or r3 reinstalls that script, so run the command that follows it
-from `/tmp/new` too. With the r2 script a health check can fail with the package
-installed and numa running: check `numa-ctl status` before assuming a failure.
+from the same directory: `sh "$d/usr/sbin/numa-ctl" rollback`, or in a new shell
+find it with `ls -d /tmp/numa-new.*`. With the r2 script a health check can fail
+with the package installed and numa running: check `numa-ctl status` before
+assuming a failure.
 
 `apk --no-network add /tmp/numa-<version>.apk` alone also works and runs none of
 the checks. It does not fill the cache either, so the next `upgrade` refuses until the
