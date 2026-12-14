@@ -277,9 +277,13 @@ downloading. To leave r2 or r3, run the script from the new release once, from
 the release tag); a bare `upgrade` from it downloads the latest release:
 
 ```sh
-mkdir /tmp/new && apk extract --destination /tmp/new /tmp/numa-<version>.apk
-sh /tmp/new/usr/sbin/numa-ctl upgrade            # or: ... upgrade /tmp/numa-<version>.apk
+rm -rf /tmp/new && mkdir /tmp/new && apk extract --destination /tmp/new /tmp/numa-<version>.apk && sh /tmp/new/usr/sbin/numa-ctl upgrade
 ```
+
+To install the package you copied instead, end with
+`upgrade /tmp/numa-<version>.apk`. The chain removes `/tmp/new` first and stops at
+the first failure: a leftover `/tmp/new` from an older release holds an old script,
+and its bare `upgrade` installs the newest cached package instead of downloading.
 
 A rollback to r2 or r3 reinstalls that script, so run the command that follows it
 from `/tmp/new` too. With the r2 script a health check can fail with the package
