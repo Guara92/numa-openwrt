@@ -4,8 +4,8 @@ rust = "1.100.1"
 
 [upstream]
 repo   = "razvandimescu/numa"
-tag    = "v0.25.3"
-commit = "6f3092a4f0c87c1f1320325604218b37cbbb1c85"
+tag    = "v0.25.4"
+commit = "1b4e36783d644c97bc883cb0b8da0be3d04a9ad0"
 
 # Upstream links mimalloc on musl targets itself, so this repo applies no patch.
 [mimalloc]
@@ -14,4 +14,4 @@ source = "upstream"
 [build]
 publish = "generic"                        # variant packaged in the apk; "cortex-a73" is also built
 rev     = 1                                # apk version <upstream>-r<rev>; release tag v<upstream>-r<rev>
-describe = "v0.25.3-0-g6f3092a"            # expected `git describe` of the tag; mismatch warns
+describe = "v0.25.4-0-g1b4e367"            # expected `git describe` of the tag; mismatch warns
