@@ -9,9 +9,11 @@ bind_addr     = "[::]:53"
 api_port      = 5380
 api_bind_addr = "<lan v4>"
 data_dir      = "/etc/numa/state"
-allow_from    = []                # allow all peers (numa default). LAN client source
-                                  # prefixes churn (SLAAC ULA, rotating GUA) and cannot
-                                  # be enumerated; the firewall keeps :53 off the WAN.
+allow_from    = []                # empty = loopback, RFC 1918, link-local, ULA
+                                  # (fc00::/7) and Tailscale (100.64.0.0/10) only
+                                  # since numa 0.26.0; add a prefix for clients
+                                  # using global IPv6. The firewall keeps :53
+                                  # off the WAN.
 filter_aaaa   = false             # true suppresses AAAA/HTTPS on IPv4-only nets
 max_concurrent_resolutions = 512  # cache-miss resolutions in flight; 0 is rejected upstream
 rebind_protect        = false     # opt-in; keep off for split-horizon (local -> dnsmasq)

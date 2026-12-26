@@ -128,12 +128,16 @@ Only UCI `dhcp.@dnsmasq[0].server` entries count: `server=` lines in
   that must keep bypassing to its own DNS.
 - GL dynamic DNS rules written into dnsmasq are bypassed once numa is primary.
   Re-express them as `[[forwarding]]` in `numa.toml`.
-- `allow_from` is left empty on purpose (numa default: allow all peers). Client
-  source prefixes churn (SLAAC ULA from a LAN router advertisement, rotating ISP
-  GUA) and cannot be enumerated, so a prefix allowlist silently drops LAN
-  clients. Reachability is contained by the firewall instead: the `wan` zone
-  must keep `input='DROP'` and **nothing may forward or expose `:53`**
-  (`[dot]`/`[proxy]` stay disabled). Do not reintroduce a prefix list.
+- `allow_from` is left empty on purpose. Since numa 0.26.0 an empty list means
+  loopback plus private networks (RFC 1918, link-local, ULA `fc00::/7` and
+  Tailscale `100.64.0.0/10`), not all peers. On this router the LAN RA RDNSS
+  and DHCPv6 DNS advertise the router's ULA, and DHCPv4 hands out its LAN IPv4,
+  so LAN clients stay inside the default even though the LAN also carries a GUA
+  prefix; a client that reaches numa from a global IPv6 address needs that
+  prefix listed. Reachability is still contained by the firewall: the `wan`
+  zone must keep `input='DROP'` and **nothing may forward or expose `:53`**
+  (`[dot]`/`[proxy]` stay disabled). Do not add a public or global prefix
+  unless a client actually uses it.
 - GL's DNS layer is armed but empty. `table inet dns_table` hooks `br-lan` and
   `br-iot` :53 into `dns_dispatcher`, which jumps to four chains
   (`aw_redirect`, `adg_redirect`, `policy_redirect`, `dns_redirect`). A GL UI

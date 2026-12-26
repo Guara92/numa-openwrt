@@ -87,7 +87,8 @@ jobs:
       - name: Deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools bind9-dnsutils file llvm binutils
+          # aws-lc-sys (TLS since v0.26.0) builds through CMake.
+          sudo apt-get install -y musl-tools bind9-dnsutils file llvm binutils cmake
       - name: prepare-src
         run: sh scripts/prepare-src.sh
       # After prepare-src: the Cargo workspace lives in src/, so this is the

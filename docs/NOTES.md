@@ -7,13 +7,13 @@ the shipped choices is in `docs/DECISIONS.md`; procedures are in
 
 ## Pins
 
-- upstream tag `v0.25.3` -> commit `6f3092a4f0c87c1f1320325604218b37cbbb1c85`
-  (re-verified 2026-12-14).
-- mimalloc comes from upstream: v0.25.3 depends on `mimalloc 0.1.52` and
+- upstream tag `v0.26.0` -> commit `4c572aefce1bd3e74bf5c0237d42dd1ef01e7d0c`
+  (re-verified 2026-12-26).
+- mimalloc comes from upstream: v0.26.0 depends on `mimalloc 0.1.52` and
   `libmimalloc-sys 0.1.49` under `cfg(target_env = "musl")`, so this repo applies
   no patch. `cargo tree --target aarch64-unknown-linux-musl` lists both; the gnu
   target lists neither.
-- rust pinned `1.100.1`. v0.25.3 has no `rust-version` and builds on it. 1.100.1
+- rust pinned `1.100.1`. v0.26.0 has no `rust-version` and builds on it. 1.100.1
   only reverts an unstable const `Iterator` change from 1.100.0.
 - `-C target-cpu=cortex-a73` target features (rustc 1.100.1,
   `aarch64-unknown-linux-musl`): `aes crc neon pmuv3 sha2` (+ `crt-static`),
@@ -254,6 +254,47 @@ Checked against each tag's source and published binary.
 - A `search local` line in `/etc/resolv.conf` no longer becomes a forwarding rule.
   The `gen-config` forwarding block is unaffected.
 
+**v0.26.0 (2026-12-26)**
+
+- `allow_from = []` no longer means all peers: empty is loopback plus private
+  networks (RFC 1918, link-local, ULA `fc00::/7`, Tailscale `100.64.0.0/10`).
+  The shipped configs keep the empty value because the LAN's IPv6 DNS and DHCPv6
+  DNS are the router ULA and DHCPv4 option 6 is the LAN IPv4 (checked on the
+  device 2026-12-26); see the `allow_from` note in "Dashboard and API quirks".
+  First refused client logs one warning naming the setting.
+- New `[proxy] trusted_proxies` key (default empty; not set here, proxy disabled).
+  The proxy now replaces client-supplied `X-Forwarded-For`, `X-Real-Ip` and
+  `Forwarded` with the peer address unless the peer is in `trusted_proxies` or
+  loopback; irrelevant while `[proxy] enabled = false`.
+- TLS moved from ring to aws-lc-rs; X25519MLKEM768 is offered first on DoT/DoH
+  and ODoH legs, and P-384-only peers can no longer connect. Build now compiles
+  aws-lc-sys with CMake; `build.yml` installs it explicitly. Binary size grew:
+  cortex-a73 9 919 904 -> 11 230 864
+  bytes, generic 9 985 440 -> 11 296 464 bytes; apk generic 4 915 964 ->
+  5 541 230 bytes; smoke idle VmRSS 10 528 -> 11 876 kB (cortex-a73) and
+  10 628 -> 11 952 kB (generic), still under the 20 480 kB gate.
+- Blocklists are stored as 64-bit hashes with `*` glob entries supported, so
+  HaGeZi `wildcard` entries like `||ads*.example.com^` now match too; upstream
+  measures about half the list memory (HaGeZi Pro 29 -> 14 MB at start, 61 ->
+  34 MB peak). Lists are capped at 64 MiB (ours are far below). Cache eviction
+  is O(1) instead of a full scan. Single-core blocklist parsing fix does not
+  apply to the 4x Cortex-A73.
+- Client flags and EDNS options are no longer forwarded upstream: numa builds
+  its own upstream query, so cached answers no longer depend on which client
+  asked first. `dig +cd` gets the same answer; `dig +nsid` no longer shows the
+  upstream NSID.
+- Recursive/ODoH fixes (lame nameservers, REFUSED retry, local-network names,
+  IPv6 UDP probes, ODoH mixed key types, failure backoff) do not apply: this
+  router runs `mode = "forward"`, where `[[forwarding]]` still takes precedence.
+  Non-IN classes and non-QUERY opcodes now get NOTIMP; no shipped check uses them.
+- `sudo numa update` is systemd-only and refuses here; keep `numa-ctl upgrade`.
+
+**v0.25.4 (2026-12-14)**
+
+- Two fixes with no config change: the ODoH client refuses redirects (ODoH is
+  not used here) and wire parsing rejects names over 255 octets and malformed
+  query counts. No new keys; `check-config.sh` stays clean.
+
 **v0.25.3 (2026-12-13)**
 
 - One config key added: `[blocking] exclude` (client IPs and CIDRs whose queries skip
@@ -399,12 +440,18 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   sets `IPV6_V6ONLY`) and `0.0.0.0:53` alone drops IPv6. Cosmetic; the fix belongs
   upstream. `/health.lan_ip` reports the WAN address (`detect_lan_ip()`
   mis-detects on OpenWrt).
-- **`allow_from = []`.** LAN clients were silently dropped over IPv6: the LAN's live
-  ULA is a different prefix, advertised by the Thread Border Routers on the LAN (a
-  prefix-only RA with a route-info option each), from the one in the router's
-  configuration. `ubus network.interface.* status` cannot expose that SLAAC ULA.
-  `allow_from = []` (numa default: all peers) with the WAN kept closed by the
-  firewall is the shipped setting. Thread/Matter behaviour, not to be disabled.
+- **`allow_from = []`.** Empty became a private-networks allowlist in numa 0.26.0
+  (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`,
+  `fe80::/10`, loopback always). Checked on the router 2026-12-26: the `lan` RA
+  offers both the ISP GUA and the ULA prefix and its RDNSS option advertises
+  only the router's ULA (`fdd7:8a95:fbd0:2::1`); DHCPv4 option 6 is the LAN IPv4
+  and DHCPv6 DNS is the same ULA. Clients whose IPv6 DNS is that ULA are inside
+  `fc00::/7`, so an empty list keeps serving them; the Thread Border Routers'
+  own ULA prefixes are inside the same range, which is why the default replaces
+  the old need to allow all peers. A live 15 s capture saw no IPv6 DNS to the
+  router and `/query-log` held only v4-mapped LAN sources. WAN remains
+  `input='DROP'` and nothing forwards `:53`. If a client ever queries numa from
+  its GUA source, add that prefix to `allow_from`.
 - The API token and the loopback exemption rules are in the README.
 
 ## Verified on the device (2026-12-11 and 2026-12-12, `v0.25.2-r2` to `-r4`, firmware 4.11.0)
@@ -474,8 +521,12 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
 - Not run on the router: the guard that stops `upgrade` when `/usr/sbin/numa` is
   missing after `apk add`, and the `--no-network` change in `bootstrap.sh` (both
   only with stubs; the guard would take DNS down if it failed).
+- Not run on the router yet: `v0.26.0-r1` (the device runs `v0.25.4-r1`; checked
+  2026-12-26). Upgrading keeps the empty `allow_from`; see the `allow_from` note
+  above.
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
-  list; the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
+  list (checked 2026-12-26: the `lan` RA already advertises the router ULA via
+  RDNSS); the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
   the RUNBOOK hard rules); `/etc/init.d/numa` is not asserted as a protected
   config file; the current LAN DHCP option-6 host (RUNBOOK open decisions).
 - `console.gl-inet.com` is a `dhcp.@domain` entry (static override to the router,
