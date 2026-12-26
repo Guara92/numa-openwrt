@@ -1104,9 +1104,10 @@ bind_addr     = "[::]:53"
 api_port      = 5380
 api_bind_addr = "$_api"
 data_dir      = "/etc/numa/state"
-# allow_from = [] (numa default: all peers). Client source prefixes churn
-# (SLAAC ULA from LAN RAs, rotating ISP GUA) and cannot be enumerated; the
-# firewall keeps :53 off the WAN.
+# allow_from = [] (numa 0.26.0 default: loopback, RFC 1918, link-local, ULA
+# fc00::/7 and Tailscale 100.64.0.0/10 only). LAN clients use the LAN IPv4 or
+# ULA handed out by RA/DHCP; add a prefix if any client reaches numa from
+# global IPv6. The firewall keeps :53 off the WAN.
 allow_from    = []
 filter_aaaa   = false
 max_concurrent_resolutions = 512
