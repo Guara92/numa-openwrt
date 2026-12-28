@@ -101,7 +101,7 @@ GL's DNS layer: `table inet dns_table` hooks `br-lan` and `br-iot` :53 into
 and `dns_redirect`. All four chains were empty on 2026-12-09. `numa-ctl status`
 prints them and warns when one holds a rule.
 
-## Tools on the router (2026-12-09)
+## Tools on the router (2026-12-09; beta image checked 2026-12-28)
 
 Present: `dig` (BIND 9.20.23, with `+https`, `+tls`, `+tls-ca`), `curl` 8.6.0,
 `flock`, `timeout`, `pidof`, `jsonfilter` (reads a document from stdin),
@@ -117,6 +117,17 @@ decoding a reply. Without `diff`, `gen-config` skips its diff silently. Use
 lists the lines of one file that the other lacks; it compares line membership only,
 so reordered or repeated lines go unnoticed and empty output does not prove the
 files are identical.
+
+Beta firmware (2026-12-28, OpenWrt 25.12 base): the image ships **without** `dig`
+and `apk list -I` has no `bind-dig`. `numa-ctl enable` then printed
+`upstream DEAD: https://9.9.9.9/dns-query` and `DEAD: https://1.1.1.1/dns-query`
+and refused, although both upstreams answered from the PC and from the router
+before the flash; the clock was correct. `apk update` on this beta printed
+`wget: Operation not permitted` for the GL feeds (`mediatek/filogic` and
+`telephony`), while the OpenWrt indexes loaded (10 518 packages). After
+installing `bind-dig`, both probes answered and `enable` completed. A missing
+`dig` reads as two dead upstreams, not as a missing tool; check for `bind-dig`
+before blaming WAN.
 
 `numa-ctl` assumes the present tools and does not probe for alternatives. A
 missing tool is a loud failure on a device you can log into. Check any new
@@ -510,6 +521,28 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   extracted r4 script, returned to r4; neither stalled. The `dig` loop on the PC
   showed two failed probes across the three restarts.
 
+## Verified on the device (2026-12-28, `v0.26.0-r1`, beta firmware on OpenWrt 25.12)
+
+- The settings-keeping `sysupgrade` kept `/etc/numa/` (allow.txt, canary-block.txt,
+  numa.env, numa.toml, numa.toml.example, both cached apks, state files). It did
+  not keep `/etc/apk/keys/numa-openwrt.pem`; `bootstrap.sh` provisioned it again.
+  `sysupgrade -l` printed nothing under `/etc/numa` while the package was gone
+  and printed 14 entries after reinstall (`keep.d/numa` restored).
+- The beta still reports `apk-tools 3.0.5`, `/etc/apk/arch` = `aarch64_cortex-a53`
+  and no `opkg`. The stock `/usr/bin/gl_tailscale` returned and set
+  `dhcp.@dnsmasq[0].domain` to the tailnet suffix; the `sed` patch applied with
+  `sh -n` ok, `domain=lan` and a dnsmasq restart cleared the `numa-ctl status`
+  WARN and changed `/tmp/resolv.conf` to `search lan`.
+- `dig` is not in the image (see "Tools on the router"). After `bind-dig` was
+  installed, `numa-ctl enable` passed both upstream probes, stage on `:5399`,
+  health on `:53` and the watchdog line, and `numa-ctl status` showed dnsmasq on
+  `5354`, both upstreams, empty `dns_dispatcher` chains, `failed_open: no`.
+  `dig @127.0.0.1 example.com` resolved and
+  `dig @127.0.0.1 blocked.numa-ctl.internal` returned `0.0.0.0`.
+- `uci show dhcp` before/after the flash differed only by
+  `dhcp.@dnsmasq[0].localuse='1'`, set by `enable`; the beta's
+  `/etc/init.d/dnsmasq` still contains `localuse`.
+
 ## Open / to verify on device
 
 - `blocked.numa-ctl.internal` sinkhole is pinned to `A -> 0.0.0.0` NOERROR (upstream
@@ -520,10 +553,9 @@ still gets the `100.x` address and cannot reach it. The firewall has no useful l
   hook (`apk del numa`).
 - Not run on the router: the guard that stops `upgrade` when `/usr/sbin/numa` is
   missing after `apk add`, and the `--no-network` change in `bootstrap.sh` (both
-  only with stubs; the guard would take DNS down if it failed).
-- Not run on the router yet: `v0.26.0-r1` (the device runs `v0.25.4-r1`; checked
-  2026-12-26). Upgrading keeps the empty `allow_from`; see the `allow_from` note
-  above.
+  only with stubs; the guard would take DNS down if it failed). `bootstrap.sh` was
+  run on the beta without `--repair` and reinstalled from cache.
+- `v0.26.0-r1` was verified on the 2026-12-28 beta flash; `allow_from` stayed empty.
 - Also unverified: RDNSS advertises the router after `cutover` deletes the `dns`
   list (checked 2026-12-26: the `lan` RA already advertises the router ULA via
   RDNSS); the GL UI DNS settings page can rewrite the dnsmasq port back to 53 (see
